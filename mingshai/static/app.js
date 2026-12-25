@@ -177,14 +177,20 @@ function renderInput() {
     </div>`;
 }
 
+/* 载入已保存的策略没有解析过程：上一句的片段、默认假设和提示都要清掉，不能套在新策略上 */
+function forgetParse() {
+  Object.assign(S, { parsed: null, segments: [], choices: {}, assumptions: [], notes: [], check: null });
+  $("#stepUnderstand").classList.add("hidden");
+}
+
 async function doParse(q) {
   q = (q ?? $("#q").value).trim();
   if (!q) { toast("先写一句选股想法"); return; }
-  S.query = q; const btn = $("#parseBtn"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 解析中`;
+  const btn = $("#parseBtn"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 解析中`;
   try {
     const r = await api("/api/parse", { query: q });
     if (r.llm) { S.meta.llm = r.llm; renderTop(); }
-    S.parsed = r.parse; S.segments = r.parse.segments; S.choices = {};
+    S.query = q; S.parsed = r.parse; S.segments = r.parse.segments; S.choices = {};       // 解析成功才换原句：片段的位置只对它那一句有效
     S.strategy = r.strategy; S.assumptions = r.assumptions; S.notes = r.notes; S.result = null; S.check = null; S.selected.clear();
     renderUnderstand(r); renderConditions(); $("#stepResults").classList.add("hidden");
     $("#stepUnderstand").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -656,7 +662,7 @@ document.addEventListener("click", async (ev) => {
     if (c.basis !== "absolute") c.value = v; else if (c.op === "between") c.value = [c.value[0], v]; else c.value = v;
     renderConditions(); toast(`阈值改为 ${v}，重新筛选中`); doScreen();
   }
-  else if (a === "load") { const s = (await api("/api/strategies")).find((x) => x.id === t.dataset.id); if (s) { S.strategy = s.strategy; S.query = s.query; renderInput(); renderConditions(); runCheck(); doScreen(); } }
+  else if (a === "load") { const s = (await api("/api/strategies")).find((x) => x.id === t.dataset.id); if (s) { forgetParse(); S.strategy = s.strategy; S.query = s.query; renderInput(); renderConditions(); runCheck(); doScreen(); } }
   else if (a === "sdel") { await api(`/api/strategies/${t.dataset.id}`, null, "DELETE"); renderSaved(); }
   else if (a === "mon-new") { await api("/api/monitors", { strategy_id: t.dataset.id }); toast("已转为监控"); renderSaved(); }
   else if (a === "mon-run") { try { const r = await api(`/api/monitors/${t.dataset.id}/run`, {}); toast(r.note, 4000); renderSaved(); } catch (e) { handleErr(e); } }
@@ -702,7 +708,7 @@ async function loadMeta() {
     S.meta = await api("/api/meta");
     S.meta.industryByName = {}; S.meta.industryCodes = {};
   } catch (e) { toast("服务连接失败"); return; }
-  renderTop(); renderInput(); renderSaved();
+  renderTop(); if (!$("#q")) renderInput(); renderSaved();          // 输入框只画一次：每 15 秒刷新状态时不能把正在打的字冲掉
   if (S.strategy) renderConditions();
   if (S.meta.data_ready) {
     try { const r = await api("/api/industries"); S.meta.industryByName = r.by_name; S.meta.industryCodes = r.by_code; } catch { /* 可选 */ }

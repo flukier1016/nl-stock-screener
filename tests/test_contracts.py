@@ -12,7 +12,7 @@ from mingshai.conflicts import check as check_conflicts
 from mingshai.dsl import Condition, Segment, Strategy, UniverseSpec
 from mingshai.guard import check_segment, check_strategy, check_value
 from mingshai.parse_rules import parse
-from mingshai.registry import CONCEPTS, METRICS_BY_ID, OPS, TENSIONS, UNIVERSES_BY_ID
+from mingshai.registry import CONCEPTS, METRICS, METRICS_BY_ID, OPS, TENSIONS, UNIVERSES_BY_ID
 from mingshai.store import load_demo
 
 
@@ -195,6 +195,19 @@ def test_sweep_matches_engine_at_current_threshold(ds):
     sw = res["impact"][1]["sweep"]
     cur = next(p for p in sw["points"] if math.isclose(p["x"], 2))
     assert cur["count"] == res["counts"]["passed"]
+
+
+@pytest.mark.parametrize("basis", ["absolute", "industry_median", "market_median"])
+@pytest.mark.parametrize("op", ["<", "<=", ">", ">="])
+def test_every_curve_passes_through_the_current_result(ds, basis, op):
+    """曲线在当前阈值处必须等于入选只数。每个指标、每种基准都查：以前只查一条绝对值条件，中位数取整口径不一致没拦住。"""
+    for m in METRICS:
+        if basis != "absolute" and not m.relative_ok:
+            continue
+        value = float(ds.frame[m.id].median()) if basis == "absolute" else 1.0
+        res = engine.run(ds, Strategy(conditions=[Condition(id="c1", metric=m.id, op=op, value=value, basis=basis)]))
+        sw = res["impact"][0]["sweep"]
+        assert next(p["count"] for p in sw["points"] if math.isclose(p["x"], sw["current"], abs_tol=1e-6)) == res["counts"]["passed"], m.id
 
 
 def test_industry_median_needs_enough_peers(ds):

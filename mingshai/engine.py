@@ -152,6 +152,11 @@ def _relative_basis(ds: Dataset, c: Condition, idx: pd.Index) -> tuple[pd.Series
     return m, n
 
 
+def _meets(op: str, v: pd.Series, thr, hi=None) -> pd.Series:
+    """判定和敏感度曲线共用这一处：两边的数都要先取整到 DIGITS 位，否则曲线和入选只数对不上。"""
+    return (v >= thr) & (v <= hi) if op == "between" else _CMP[op](v, thr)
+
+
 def evaluate(ds: Dataset, c: Condition, idx: pd.Index) -> CondEval:
     v = ds.frame.loc[idx, c.metric].astype(float).round(DIGITS)
     hi = None
@@ -170,10 +175,7 @@ def evaluate(ds: Dataset, c: Condition, idx: pd.Index) -> CondEval:
     missing = v.isna() | thr.isna()
     reason[v.isna()] = "该指标数据缺失"
     reason[v.notna() & thr.isna()] = f"可比公司不足 {MIN_PEERS} 家，无法计算中位数"
-    if c.op == "between":
-        ok = (v >= thr) & (v <= hi)
-    else:
-        ok = _CMP[c.op](v, thr)
+    ok = _meets(c.op, v, thr, hi)
     status = pd.Series(np.where(missing, "missing", np.where(ok, "pass", "fail")), index=idx)
     gap = _gap(c, v, thr, hi, ds)
     gap[status != "fail"] = np.nan
@@ -281,12 +283,8 @@ def _sweep(ds: Dataset, e: CondEval, others: pd.Series) -> dict | None:
     c = e.cond
     v = e.value
     if c.basis != "absolute":
-        grid = np.round(np.linspace(0.5, 1.5, 11), 2)
-        pts = []
-        for g in grid:
-            thr = e.basis_value * g
-            ok = _CMP.get(c.op, operator.le)(v, thr) & v.notna() & thr.notna()
-            pts.append({"x": float(g), "count": int((others & ok).sum())})
+        grid = np.unique(np.r_[np.round(np.linspace(0.5, 1.5, 11), 2), float(c.value)])
+        pts = [{"x": float(g), "count": int((others & _meets(c.op, v, (e.basis_value * g).round(DIGITS))).sum())} for g in grid]
         return {"kind": "multiplier", "current": float(c.value), "points": pts,
                 "x_label": "相对中位数的倍数"}
     valid = v.dropna()
@@ -294,14 +292,11 @@ def _sweep(ds: Dataset, e: CondEval, others: pd.Series) -> dict | None:
         return None
     lo_q, hi_q = valid.quantile(0.03), valid.quantile(0.97)
     cur = float(c.value[1] if c.op == "between" else c.value)
-    grid = np.unique(np.round(np.r_[np.linspace(lo_q, hi_q, SWEEP_POINTS), cur], 4))
+    grid = np.unique(np.r_[np.round(np.linspace(lo_q, hi_q, SWEEP_POINTS), 4), round(cur, DIGITS)])
     pts = []
     for g in grid:
-        if c.op == "between":
-            ok = (v >= float(c.value[0])) & (v <= g)
-        else:
-            ok = _CMP[c.op](v, g)
-        pts.append({"x": float(g), "count": int((others & ok.fillna(False)).sum())})
+        ok = _meets(c.op, v, e.threshold, g) if c.op == "between" else _meets(c.op, v, g)
+        pts.append({"x": float(g), "count": int((others & ok).sum())})
     m = METRICS_BY_ID[c.metric]
     return {"kind": "absolute", "current": cur, "points": pts,
             "x_label": f"{m.name}{'上限' if c.op == 'between' else ''}（{m.unit}）"}
