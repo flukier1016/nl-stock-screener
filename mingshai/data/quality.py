@@ -5,6 +5,11 @@ import pandas as pd
 from pathlib import Path
 
 
+# 四个数据来源各看一个有代表性的字段。正常都在 98% 以上，明显偏低说明那一步只取回了一部分
+SOURCE_FIELDS = {"pb_mrq": "估值", "last_close": "行情", "debt_ratio": "财务指标", "rev_h1_26": "利润表"}
+SOURCE_FLOOR = 0.85
+
+
 class DataQualityError(ValueError):
     pass
 
@@ -87,6 +92,12 @@ def quality_report(frame: pd.DataFrame, *, mode: str = "live") -> dict:
         threshold = 0.98 if field == "listed_days" else 0.95
         if coverage[field] < threshold:
             errors.append(f"{field}有效覆盖率{coverage[field]:.1%}，低于发布下限{threshold:.0%}")
+    for field, source in SOURCE_FIELDS.items():
+        if mode != "live" or field not in frame:
+            continue
+        coverage[field] = float(pd.to_numeric(frame[field], errors="coerce").notna().mean()) if count else 0
+        if coverage[field] < SOURCE_FLOOR:
+            errors.append(f"{source}只覆盖{coverage[field]:.1%}的股票，低于发布下限{SOURCE_FLOOR:.0%}")
     return {"ok": not errors, "errors": errors, "critical_coverage": coverage, "rows": count}
 
 

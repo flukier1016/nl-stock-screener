@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cache
 
 from . import industries as ind
 from . import lexicon as lx
@@ -423,7 +423,7 @@ class _Parser:
             else:
                 i += 1
 
-        @lru_cache(maxsize=None)
+        @cache
         def chain(k: int) -> tuple[_Pred, ...]:
             """第 k 处指标后面跟着的比较，最多一低一高两段。后面紧跟别的指标时，要判断数字归谁。"""
             preds: list[_Pred] = []

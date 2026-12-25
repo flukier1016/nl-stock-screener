@@ -6,7 +6,8 @@ import re
 
 import pytest
 
-from mingshai import industries, lexicon as lx
+from mingshai import industries
+from mingshai import lexicon as lx
 from mingshai.compile import compile_strategy
 from mingshai.guard import check_segment, check_strategy
 from mingshai.parse_rules import parse
