@@ -37,16 +37,21 @@ def ran(query: str) -> dict:
 EXAMPLES: dict[str, str] = {
     scope.IF: """如果是银行股，市盈率要低于8倍
 市盈率高于30倍的话，净利润增速高于50%
-负债率高于70%的公司就要ROE高于20%""",
+负债率高于70%的公司就要ROE高于20%
+市盈率高于30倍，那净利润增速要高于50%""",
     scope.ALLOW: """负债率70%以上可以，股息率高于3%
 不要银行股，市盈率低于5倍的可以
 市盈率低于15倍，大盘股也行
+市盈率低于15倍，大盘股都行
 股息率高于3%，银行、证券也可以
 不要银行也行，股息率高于3%
 可以是小盘股，股息率高于3%
 市盈率低于10倍的银行股，其他行业也可以""",
     scope.EITHER: """可以是市盈率低于15倍的，也可以是股息率高于5%的
 市盈率低于15倍的公司和股息率高于5%的公司
+市盈率低于15倍的公司，和股息率高于5%的公司
+低估值的 高股息的都要
+有没有低估值的？有没有高股息的？
 银行股和高股息股
 高股息的银行股和高成长的小盘股
 沪深300和银行股
@@ -65,20 +70,26 @@ EXAMPLES: dict[str, str] = {
 低估值、高股息哪种都要
 一些低估值的，一些高股息的
 有低估值的，也有高股息的
+有的要高股息，有的要低估值
 先列市盈率低于15倍的，再列股息率高于5%的
 市盈率低于15倍的有哪些？股息率高于5%的有哪些？""",
     scope.SEVERAL: """银行股市净率低于1倍，其他行业看市盈率低于15倍
 银行股市净率低于1倍，白酒股市盈率低于25倍
-市盈率低于15倍，银行股市净率低于1倍""",
+市盈率低于15倍，银行股市净率低于1倍
+银行股，市盈率低于15倍的白酒股
+高股息的银行股、高成长的银行股
+朋友要低估值的，我要高股息的""",
     scope.SLASH: "低估值/高股息\n银行股/市盈率低于15倍",
-    scope.CHANGED: "股息率高于5%，还是要股息率高于3%",
+    scope.CHANGED: "股息率高于5%，还是要股息率高于3%\n银行股，还是看煤炭股吧",
     scope.ALSO: """市盈率低于15倍，银行股也看看
 市盈率低于15倍，也看看银行股
+市盈率低于15倍，银行股也想看
+市盈率低于15倍，也看一下银行股
 市盈率低于15倍，里面要有银行股
 市盈率低于15倍，银行股要有""",
-    scope.OTHERS: "银行股以及其他行业，市盈率低于10倍\n银行股，其他的也要",
+    scope.OTHERS: "银行股以及其他行业，市盈率低于10倍\n银行股，其他的也要\n银行股，其他都要\n市盈率低于15倍的都是银行股，想看别的",
     scope.NO_LIMIT: "行业不限，银行股市盈率低于8倍\n银行股市盈率低于8倍，行业不限",
-    scope.SUCH_AS: "银行这样的高股息股票\n银行、煤炭等高股息股票",
+    scope.SUCH_AS: "银行这样的高股息股票\n银行、煤炭等高股息股票\n银行这样的股票，市盈率低于15倍",
     "其中": "市盈率低于20倍，其中银行股市净率低于1倍",
     scope.PART: """市盈率高于50倍的半导体不要
 小盘银行股不要
@@ -86,10 +97,15 @@ EXAMPLES: dict[str, str] = {
 不含银行股里市盈率高于50倍的
 不要银行股市盈率高于10倍
 不要银行高股息
-不要银行股市盈率低于8倍的公司""",
-    scope.LISTED: "没有亏损、负债率高于70%的公司\n没有ST，负债率高于70%的公司",
+不要银行股市盈率低于8倍的公司
+剔除银行股且市盈率低于5倍的""",
+    scope.LISTED: "没有亏损、负债率高于70%的公司\n没有ST，负债率高于70%的公司\n剔除白酒股 负债率高于70%的",
     "分不清“+”": "不要白酒+银行股+股息率高于5%",
-    "不受这条限制": "负债率低于60%（银行除外）",
+    scope.EXEMPT: """负债率低于60%（银行除外）
+剔除亏损的，银行除外
+不要ST，但银行除外
+不要银行股，但市盈率低于5倍的保留
+白酒不要，银行除外""",
     "分不清这里是剔除还是保留": "除了市盈率高于50倍的，还要把ST过滤掉\n除了市盈率低于15倍的，还可以看什么",
     scope.WHOLE: """低估值的行业
 行业目前市盈率低于20倍
@@ -99,7 +115,8 @@ EXAMPLES: dict[str, str] = {
     scope.WHICH: """其中股息率高于5%的
 从名单里挑股息率高于5%的
 这些里面股息率高于5%的
-我的股票里股息率高于5%的""",
+我的股票里股息率高于5%的
+我的股票股息率高于5%的""",
     scope.ASKS: """什么是低估值
 怎么定义低估值
 高股息是什么意思
@@ -116,6 +133,8 @@ EXAMPLES: dict[str, str] = {
 相对银行股市盈率低于20倍
 银行股和白酒股比较，市盈率低于20倍""",
     "和指数比较": "相对沪深300，近60日涨幅大于10%",
+    "分不清前后哪个要": "银行不券商要",
+    "“相对市盈率”": "相对市盈率低于1倍\n相对PE低于0.8倍",
     "只是像": "类银行股，股息率高于3%\n银行股风格的公司，股息率高于3%",
     "已经有了": "银行股我有了，股息率高于4%",
     "你自己的工作": "我是做半导体的，想找股息率高于4%的",
@@ -133,21 +152,29 @@ def test_words_between_requirements_stop_the_run(query, why):
     assert got is None and why in message, message
 
 
-def test_every_rule_has_an_example(monkeypatch):
-    """加一行规则就要加一句例句；永远用不上的规则删掉。"""
-    seen, now = set(), []
+def test_every_rule_is_needed(monkeypatch):
+    """一行规则至少要有一句例句非它不可：去掉这一行，那句就会放行，或者说不出原因。用不上的规则删掉。"""
+    texts, now = {}, []
     check = scope.check
 
-    def watch(u, taken, tokens, marks):
-        now.append(scope.skeleton(u, taken, tokens, marks)[0])
-        return check(u, taken, tokens, marks)
+    def watch(u, asked, *rest):
+        now.append(scope.skeleton(u, *rest)[0])
+        return check(u, asked, *rest)
 
-    monkeypatch.setattr(scope, "check", watch)
-    for query, _ in CASES:
-        parse(query, DS.industries)
-    for text in now:
-        seen |= {n for n, (rx, _, _) in enumerate(scope.RULES) if rx.search(text)}
-    assert [scope.RULES[n][0].pattern for n in range(len(scope.RULES)) if n not in seen] == []
+    with monkeypatch.context() as m:
+        m.setattr(scope, "check", watch)
+        for query, _ in CASES:
+            now.clear()
+            parse(query, DS.industries)
+            texts[query] = list(now)
+    idle = []
+    for rule in scope.RULES:
+        with monkeypatch.context() as m:
+            m.setattr(scope, "RULES", [r for r in scope.RULES if r is not rule])
+            used = [(q, why) for q, why in CASES if any(rule[0].search(t) for t in texts[q])]
+            if not any(why not in outcome(q)[1] for q, why in used):
+                idle.append((rule[0].pattern[:90], [q for q, _ in used][:3]))
+    assert idle == []
 
 
 # ── 换个说法，结果不许翻转 ────────────────────────────────────────────────
@@ -182,7 +209,7 @@ def test_choosing_from_a_written_list_keeps_only_the_choice(inside):
     assert ran(f"白酒、银行{inside}只看银行")["industries"] == ["银行"]
 
 
-KEPT, GONE = {"只看银行": "银行", "看证券股": "证券"}, {"不要钢铁": "钢铁", "剔除半导体": "半导体", "煤炭除外": "煤炭开采加工", "白酒不要": "白酒", "非保险股": "保险"}
+KEPT, GONE = {"只看银行": "银行", "看证券股": "证券", "电力股保留": "电力", "白色家电看看": "白色家电"}, {"不要钢铁": "钢铁", "剔除半导体": "半导体", "煤炭除外": "煤炭开采加工", "白酒不要": "白酒", "非保险股": "保险"}
 OTHER = ["市盈率低于20倍", "高股息", "大盘股", "负债率高于70%", "不要ST", "近一年上涨", "净利润增长"]
 GLUE = ["，", "、", " ", "；", "的", "和", "也", "都", "可以", "也要", "的话", "其他", "还有", "再加上", "就行", "其中", "等", "这些", "除了", "吗", "如果", "以及", "/", "（", "）"]
 

@@ -167,12 +167,7 @@ CONCEPT_WORDS = [s for c in CONCEPTS for s in c.synonyms]
 @pytest.mark.parametrize("neg", ["不要{}", "剔除{}的", "不是{}", "非{}", "没有{}", "别选{}的", "排除{}", "{}的不要", "{}的除外", "不{}", "不太{}", "不够{}"])
 def test_negated_concept_never_runs_as_the_concept(neg):
     for word in CONCEPT_WORDS:
-        query = neg.format(word)
-        got, codes = understand(query)
-        if got is None:
-            continue
-        plain = understand(word)[0]
-        assert plain is None or got != plain, f"“{query}”被当成了“{word}”执行"
+        assert understand(neg.format(word))[0] is None, neg.format(word)       # 模糊说法不替用户取反，一律拦下来问
 
 
 @pytest.mark.parametrize("neg", ["不要{}", "剔除{}股", "不是{}", "非{}股", "别选{}", "不碰{}", "不含{}", "{}除外", "除{}外", "除了{}", "{}不要", "{}以外", "把{}剔除", "避开{}", "过滤掉{}"])

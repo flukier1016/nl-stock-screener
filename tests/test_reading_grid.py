@@ -122,6 +122,9 @@ PIECES = {
 AND = ["，", "、", "；", " ", "\n", "。", "，并且", "且", "，而且", "，同时", "，还要", "，也要", "，另外", "，此外", "，然后", "，再", "，但", "，不过", "，要求", "，最好", "，必须", "的，", "的、", "的 ", "的", "的公司，", "的股票里", "，其中",
        "以及", "和", "与", "+", "，加上", "，外加", "&", "/", "，还有", "，尤其是", "，在此基础上", "，除此之外", "，只要", "，只看"]
 OR = ["，或者", "或", "，要么", "或者说", " or "]
+# 每个连接词至少要放行多大比例的搭配：没写的都是九成。拦下来虽然安全，拦多了就没法用
+FLOOR = {"、": .8, " ": .75, "，也要": .75, "的、": .8, "的": .85, "的股票里": .75, "，加上": .8, "，外加": .8, "+": .75, "&": .75, "，还有": .7, "，除此之外": .8, "，只要": .85,
+         "以及": .5, "和": .5, "与": .5, "/": .3, "，尤其是": 0} | dict.fromkeys(OR, 0)
 
 
 def together(x: dict, y: dict) -> dict:
@@ -131,7 +134,7 @@ def together(x: dict, y: dict) -> dict:
 
 @pytest.mark.parametrize("join", [*AND, *OR])
 def test_two_requirements_are_merged_or_asked_about(join):
-    ran = 0
+    ran = tried = 0
     turn = [*AND, *OR].index(join)
     for k, ((a, x), (b, y)) in enumerate(itertools.permutations(PIECES.items(), 2)):
         if (k + turn) % 2:
@@ -142,8 +145,9 @@ def test_two_requirements_are_merged_or_asked_about(join):
             continue                                         # “20 以上的净利润增长”，数字说的是后一项
         listed = (a.startswith(("不要", "剔除")) and y["kept"]) or (b.endswith("除外") and x["kept"])      # “不要煤炭、银行股”本来就是一起剔除
         got = read(f"{a}{join}{b}")
+        tried += 1
         if got is None:
             continue
         ran += 1
         assert got == together(x, y) or listed and got["gone"] == x["gone"] | y["gone"] | x["kept"] | y["kept"], f"{a}{join}{b}"
-    assert not ran if join in OR else ran or join in ("，尤其是", "，要求"), ran
+    assert not ran if join in OR else ran >= FLOOR.get(join, .9) * tried, (ran, tried)
