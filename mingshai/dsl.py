@@ -87,6 +87,7 @@ class Segment(BaseModel):
     industry: str | None = None          # 行业名；大类（如“医药”）展开成多个时用顿号连接
     industry_codes: list[str] = Field(default_factory=list)   # 行业指数 thscode（对上行业表后）
     reason: str = ""
+    code: str = ""                       # 不支持的原因属于哪一类（和 IntentIssue.code 同一套），不细分时留空
     unread: bool = False                 # 未支持片段里，哪些是“没认出来的字”，哪些是“认出来了但做不到”（False）
     spot: list[int] = Field(default_factory=list)            # 没认出来的字在用户原文里的 [起, 止)，按字符数；页面据此改字或去掉，留空就是不能这么做
     suggest: str = ""                    # 只差一个字时正确的那个词；只用来问用户，不自动替换

@@ -52,8 +52,83 @@ def test_joining_clauses_keeps_every_condition(sep):
     rng = random.Random(7)
     for _ in range(40):
         parts = rng.sample(CLAUSES, 3)
+        if sep == "、":                                       # “剔除钢铁、沪深300成分股”分不清后一项要不要，另有测试；这里把剔除项放在最后
+            parts.sort(key=lambda p: p.startswith(("不要", "剔除")))
         got, codes = understand(sep.join(parts))
         assert got == merged(parts), (sep.join(parts), codes)
+
+
+# ── 按类拦住误读 ──────────────────────────────────────────────────
+# 每一类都换几种搭配，不只测当初发现问题的那一句
+UNWANTED = ["市盈率高于50倍的", "负债率高于70%的公司", "市盈率为负的", "近一年跌幅超过50%的", "营收下降的", "小盘股", "强势股", "高股息"]
+
+
+@pytest.mark.parametrize("item", UNWANTED)
+@pytest.mark.parametrize("shape", ["剔除ST、{}，股息率大于3%", "不要银行、{}，股息率大于3%", "剔除ST、新股、{}，股息率大于3%", "剔除银行，以及{}，股息率大于3%",
+                                   "{}和银行股都不要，股息率大于3%", "{}、ST股都剔除，股息率大于3%"])
+def test_what_sits_in_an_exclusion_list_never_becomes_a_requirement(shape, item):
+    got, _ = understand(shape.format(item))
+    assert got is None, shape.format(item)
+
+
+@pytest.mark.parametrize("item", ["市盈率低于15倍", "股息率不低于3%", "现金流好", "走势相对稳定"])
+def test_a_plain_requirement_after_an_exclusion_list_still_runs(item):
+    assert understand(f"不要ST、{item}")[0] == understand(item)[0]
+
+
+@pytest.mark.parametrize("q", ["银行，证券，保险都不要", "银行、证券，保险全都不要", "剔除银行，证券，保险", "剔除银行、证券，还有保险", "剔除银行；证券；保险",
+                               "除了银行，证券，还有保险也不要", "不要银行，以及证券、保险", "银行证券保险一律不要"])
+def test_every_listed_industry_is_excluded(q):
+    assert understand(q + "，市盈率低于15倍")[0] == merged(["不要银行", "不要证券", "不要保险", "市盈率低于15倍"]), q
+
+
+@pytest.mark.parametrize("ask", ["有没有", "能不能", "是不是", "可不可以", "应不应该", "是否", "能否"])
+@pytest.mark.parametrize("cond", ["市盈率{}低于15倍", "股息率{}高于5%", "近一年涨幅{}超过20%", "毛利率{}达到50%"])
+def test_a_question_never_flips_the_comparison(ask, cond):
+    assert understand(cond.format(ask))[0] == understand(cond.format(""))[0], cond.format(ask)
+
+
+@pytest.mark.parametrize("bare,cond", [("近一年上涨", ("ret_250d", ">", "0.0", "absolute")), ("近一年没涨", ("ret_250d", "<=", "0.0", "absolute")), ("近一个月下跌", ("ret_20d", "<", "0.0", "absolute")),
+                                       ("营收增长", ("rev_yoy", ">", "0.0", "absolute")), ("净利润下降", ("np_yoy", "<", "0.0", "absolute")), ("营收下滑", ("rev_yoy", "<", "0.0", "absolute"))])
+@pytest.mark.parametrize("sep", ["、", "，", "，并且", " "])
+@pytest.mark.parametrize("nxt", ["股息率大于3%", "市盈率低于20倍", "毛利率大于30%"])
+def test_a_bare_rise_or_fall_never_borrows_the_next_number(bare, cond, sep, nxt):
+    got, codes = understand(f"{bare}{sep}{nxt}")
+    assert got and set(got["conditions"]) == {cond, *understand(nxt)[0]["conditions"]}, (bare, sep, nxt, codes)
+
+
+@pytest.mark.parametrize("n", ["两三", "七八", "三五", "十几", "二十多", "20多", "二十来", "三十余"])
+@pytest.mark.parametrize("cond", ["市盈率低于{}倍", "股息率高于{}个点", "上市超过{}年", "近一年涨幅超过{}%", "日均成交额大于{}亿"])
+def test_rough_numbers_are_never_read_as_exact(n, cond):
+    assert understand(cond.format(n))[0] is None, cond.format(n)
+
+
+@pytest.mark.parametrize("q", ["12月涨幅超过10%", "3月以来涨幅大于10%", "前三个月涨幅大于10%", "近三个月年化收益率大于20%", "近20日累计成交额大于20亿", "近20日成交额大于20亿",
+                               "近60日平均涨幅大于10%", "市盈率从未超过20倍", "上市以来股息率大于3%", "分红一直很高", "将来业绩好转的公司", "会高增长的公司"])
+def test_other_periods_and_ways_of_counting_are_not_replaced(q):
+    assert understand(q)[0] is None, q
+
+
+@pytest.mark.parametrize("a,b", [("银行", "白酒"), ("金融", "煤炭"), ("家电", "半导体")])
+@pytest.mark.parametrize("shape", ["{}股市盈率低于8倍，{}股市盈率低于25倍", "市盈率低于15倍的{}股和股息率高于5%的{}股", "{}，市盈率低于8倍，{}，市净率低于1倍"])
+def test_conditions_written_per_industry_are_not_merged(shape, a, b):
+    assert understand(shape.format(a, b))[0] is None, shape.format(a, b)
+
+
+@pytest.mark.parametrize("q", ["银行股，市盈率低于8倍，其余行业市盈率低于20倍", "股息率大于3%，其中银行股市盈率低于8倍", "不只看银行，市盈率低于15倍", "不光银行，市盈率低于15倍", "不只沪深300，市盈率低于15倍",
+                               "行业市盈率低于20倍", "板块近一年涨幅大于20%", "组合股息率大于4%", "相对沪深300近一年涨幅超过10%", "大盘近一年涨幅大于20%", "市盈率低于15倍还是市净率低于1倍",
+                               "高股息还是低估值", "高股息，低估值，都可以", "市盈率可以高于30倍", "PE/净利润增速小于1", "ROE/PB大于10", "股息率大于3%且稳定", "ROE高且稳定", "稳定成长股"])
+def test_words_that_change_scope_or_logic_stop_the_run(q):
+    assert understand(q)[0] is None, q
+
+
+def test_respectively_follows_the_written_order():
+    assert set(understand("净利润和营收增速分别超过20%和10%")[0]["conditions"]) == {("np_yoy", ">", "20.0", "absolute"), ("rev_yoy", ">", "10.0", "absolute")}
+
+
+def test_a_spelled_out_concept_uses_the_written_number():
+    for q in ("低估值（市盈率低于20倍）", "市盈率低于20倍（低估值）", "低估值，也就是市盈率低于20倍"):
+        assert understand(q)[0] == understand("市盈率低于20倍")[0], q
 
 
 def test_order_of_clauses_does_not_matter():

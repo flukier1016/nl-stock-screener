@@ -69,7 +69,7 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
         elif seg.kind in ("unsupported", "refused"):
             if not any(i.text == seg.text for i in pending):
                 reason = seg.reason.rstrip("。；; ")
-                pending.append(IntentIssue(code=seg.kind, text=seg.text,
+                pending.append(IntentIssue(code=seg.code or seg.kind, text=seg.text,
                                            message=f"“{seg.text}”：{reason}。请修改原句后重新解析。"))
         elif seg.kind == "exclude":
             if seg.metric == "st":
