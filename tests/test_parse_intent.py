@@ -295,7 +295,7 @@ def test_one_character_off_is_asked_about_not_corrected():
 @pytest.mark.parametrize(("q", "left"), [
     ("市盈率低于15倍，15", "市盈率低于15倍，"), ("市盈率低于15倍，看缘分", "市盈率低于15倍，"),
     ("看缘分，市盈率低于15倍，看缘分", "，市盈率低于15倍，看缘分"),
-    ("股息率超过5%的银行股莎啦列出来就行", "股息率超过5%的银行股"),              # 只去掉没认出来的字，不能把整个小句连条件一起删
+    ("股息率超过5%的银行股，莎啦啦，列出来就行", "股息率超过5%的银行股，，列出来就行"),   # 只去掉没认出来的字，不能把条件一起删
 ])
 def test_dropping_unread_words_leaves_the_conditions_alone(q, left):
     seg = next(s for s in parse(q, INDUSTRIES) if s.unread and s.spot)
@@ -473,3 +473,18 @@ def test_do_not_recommend_and_cannot_buy_mean_exclude():
         assert understand(q)[0]["bj"] is True, q
     for q in ("什么股票不能买", "哪些银行股不能买", "银行股能不能买", "别推荐高股息的", "别推荐我买银行", "推荐我买哪只"):
         assert understand(q)[0] is None, q
+
+
+def test_no_function_is_silently_replaced_by_a_later_one_with_the_same_name():
+    """同一个类或模块里重名的函数，后写的会悄悄盖掉先写的，静态检查也不报。"""
+    import ast
+    from pathlib import Path
+
+    import mingshai
+    twice = []
+    for path in Path(mingshai.__file__).parent.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for scope in [tree, *(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef))]:
+            names = [f.name for f in scope.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and not f.decorator_list]
+            twice += [f"{path.name}: {n}" for n in set(names) if names.count(n) > 1]
+    assert not twice

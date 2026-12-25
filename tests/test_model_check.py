@@ -45,6 +45,24 @@ def test_model_may_not_change_what_rules_can_verify(monkeypatch, query, items, w
     assert strategy == compile_strategy(query, parse(query, INDUSTRIES))[0]
 
 
+NP50 = _item("净利润增速高于50%", "explicit", metric="np_yoy", op=">", value=50)
+BANK, SMALL = _item("银行股", "industry", industry="银行"), _item("小盘股", "universe", universe_id="zz1000")
+
+
+@pytest.mark.parametrize(("query", "items"), [
+    ("市盈率低于15倍的话，净利润增速高于50%", [PE15, NP50]),                      # 条件句
+    ("市盈率低于15倍，小盘股也可以", [PE15, SMALL]),                             # 许可
+    ("市盈率低于15倍的公司和银行股", [PE15, BANK]),                              # 两拨股票
+    ("市盈率低于15倍的银行股不要，净利润增速高于50%", [PE15, BANK, NP50]),       # 只剔除一部分
+    ("银行股净利润增速高于50%，其他行业市盈率低于15倍", [BANK, NP50, PE15]),     # 各有各的条件
+    ("这些股票里市盈率低于15倍的", [PE15]),                                      # 看不见的名单
+])
+def test_model_may_not_run_what_the_words_in_between_ruled_out(monkeypatch, query, items):
+    """夹在要求中间的字改变了意思，规则已经拦下；模型把每条要求都读对了也不能照字面放行。"""
+    result, _, errors = _ask_model(monkeypatch, query, *items)
+    assert errors and result.mode == "rules_fallback" and "暂不支持" in result.fallback_reason, (result.mode, result.fallback_reason)
+
+
 def test_model_may_fill_in_only_what_rules_cannot_read(monkeypatch):
     query = "护城河深，市盈率低于15倍"
     filled, strategy, errors = _ask_model(monkeypatch, query, _item("护城河深", "concept", concept_id="roe_high"), PE15)
