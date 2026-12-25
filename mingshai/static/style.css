@@ -167,7 +167,7 @@ a:hover { text-decoration: underline; }
 .notice.applicability, .notice.coverage, .notice.negative { background: var(--gold-weak); color: var(--gold-ink); border-color: color-mix(in srgb, var(--gold) 25%, transparent); }
 .notice.tension { background: var(--navy-weak); color: var(--navy-2); border-color: color-mix(in srgb, var(--navy-2) 20%, transparent); }
 .notice.error { font-weight: 600; }
-.seg-fix { margin-top: 8px; }
+.seg-fix { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .notice.stale { background: var(--gold-weak); color: var(--gold-ink); border-color: color-mix(in srgb, var(--gold) 30%, transparent); justify-content: space-between; align-items: center; }
 .notice b { margin-right: 6px; font-weight: 650; }
 details.fold { margin-top: 12px; border-top: 1px dashed var(--rule); padding-top: 10px; }

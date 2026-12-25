@@ -180,7 +180,7 @@ function renderInput() {
 /* 载入已保存的策略没有解析过程：上一句的片段、默认假设和提示都要清掉，不能套在新策略上 */
 function forgetParse() {
   Object.assign(S, { parsed: null, segments: [], choices: {}, assumptions: [], notes: [], check: null });
-  $("#stepUnderstand").classList.add("hidden");
+  const el = $("#stepUnderstand"); el.innerHTML = ""; el.classList.add("hidden");
 }
 
 async function doParse(q) {
@@ -203,12 +203,14 @@ function handleErr(e) {
   toast(e.message || "出错了");
 }
 
-/* 按后端标出的位置改字或去掉几个字。位置按字符数，不能用下标直接切（表情符号占两个） */
-function rewrite(q, s) {
-  if (!s.spot?.length) return "";
-  const cs = Array.from(q), head = cs.slice(0, s.spot[0]).join(""), tail = cs.slice(s.spot[1]).join("");
-  if (s.suggest) return head + s.suggest + tail;
-  return (head + tail).replace(/([，。、；,;]\s*)(?:的?\s*[，。、；,;]\s*)+/g, "$1").replace(/^[\s，。、；,;]+|[\s，。、；,;]+$/g, "");
+/* 按后端标出的位置改字，或去掉一处或几处。位置按字符数，不能用下标直接切（表情符号占两个）；从后往前改，前面的位置才不会错开 */
+function rewrite(q, ...segs) {
+  const todo = segs.filter((s) => s.spot?.length).sort((a, b) => b.spot[0] - a.spot[0]);
+  if (!todo.length) return "";
+  const cs = Array.from(q);
+  todo.forEach((s) => cs.splice(s.spot[0], s.spot[1] - s.spot[0], ...(s.suggest ? Array.from(s.suggest) : [])));
+  if (todo.every((s) => s.suggest)) return cs.join("");
+  return cs.join("").replace(/([，。、；,;]\s*)(?:的?\s*[，。、；,;]\s*)+/g, "$1").replace(/^[\s，。、；,;]+|[\s，。、；,;]+$/g, "");
 }
 
 /* “没有任何条件”可以靠手动加条件、加行业解决，其余意图问题要改原句 */
@@ -218,8 +220,20 @@ function intentIssues() {
   return (s?.intent_issues || []).filter((i) => i.code !== "no_condition" || !chosen);
 }
 
+/* 卡片上已经逐条写了原因的，别处只说有几处，不再重复整段话；冲突、没有条件这类没有卡片的照样写全 */
+function onCards(list, kinds) {
+  const cards = S.segments.filter((s) => kinds.includes(s.kind));
+  const own = list.filter((i) => cards.some((s) => i.message.startsWith(`“${s.text}”：`)));
+  return { n: own.length ? cards.length : 0, rest: list.filter((i) => !own.includes(i)) };   // 同样的话出现两次是两张卡片
+}
+
 /* ── 第 2 步：确认理解 ──────────────────────────────────── */
-const intentBox = () => intentIssues().map((i) => notice("error", "alert", "暂停执行", esc(i.message))).join("");
+function intentBox() {
+  const { n, rest } = onCards(intentIssues(), ["unsupported"]);
+  const others = onCards(rest, ["refused"]).rest;                          // 拒绝的原因紧接着就有一条说明
+  return (n ? notice("error", "alert", "暂停执行", `有 ${n} 处没读懂或做不到，看下面标着“需要改写”的${n > 1 ? "几条" : "那条"}`) : "")
+    + others.map((i) => notice("error", "alert", "暂停执行", esc(i.message))).join("");
+}
 
 function renderUnderstand(r) {
   const p = S.parsed; const el = $("#stepUnderstand"); el.classList.remove("hidden");
@@ -236,6 +250,7 @@ function renderUnderstand(r) {
     ${refused.length ? notice("refused", "shield", "已拒绝", `${refused.map((s) => `“${esc(s.text)}”（${esc(s.reason)}）`).join("；")}。${esc(r?.refuse_hint || "")}`) : ""}
     ${r?.only_refused ? notice("unsup", "info", "", "没有能转成数据条件的部分。试试“股息率 3% 以上”“近 60 日涨幅”这类说法。") : ""}
     <div class="segs">${S.segments.map((s, i) => segCard(s, i)).join("") || `<div class="empty">没有识别出可执行的片段</div>`}</div>
+    ${dropAll()}
     ${blocked.length ? `<details class="fold"><summary>${icon("shield", "sm")}拦下 AI 的 ${blocked.length} 条越界输出</summary><ul class="assume">${blocked.map((b) => `<li><code>${esc(JSON.stringify(b.segment).slice(0, 160))}</code> → ${esc(b.reason)}</li>`).join("")}</ul></details>` : ""}
     ${p.rules_shadow ? `<details class="fold"><summary>对照：规则解析结果</summary><ul class="assume">${p.rules_shadow.map((s) => `<li>${esc(s.text)} → ${esc(segLabel(s))}</li>`).join("") || "<li>规则没有识别出片段</li>"}</ul></details>` : ""}
     <details class="fold" open><summary>默认假设</summary><ul class="assume">${S.assumptions.filter((a) => !a.startsWith("AI 复述") && !a.startsWith("待确认")).map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details>`;
@@ -257,6 +272,15 @@ function unreadFix(s, i) {
   if (!rewrite(S.query, s)) return "";
   const gone = Array.from(S.query).slice(...s.spot).join("");
   return `<div class="seg-fix"><button class="btn tiny" data-act="rewrite" data-i="${i}">${s.suggest ? `改成“${esc(s.suggest)}”再解析` : `${icon("x", "sm")}去掉“${esc(gone)}”再解析`}</button>${s.suggest ? "" : `<span class="small muted">去掉的字不会执行</span>`}</div>`;
+}
+
+/* 夹着好几处家常话时，一次去掉；去掉哪几处逐一写出来 */
+const droppable = () => S.segments.filter((s) => s.unread && s.spot?.length && !s.suggest);
+function dropAll() {
+  const gone = droppable();
+  if (gone.length < 2 || !rewrite(S.query, ...gone)) return "";           // 去掉以后什么都不剩，就不给按钮
+  const names = gone.map((s) => `“${esc(Array.from(S.query).slice(...s.spot).join(""))}”`).join("");
+  return `<div class="seg-fix"><button class="btn tiny" data-act="rewrite-all">${icon("x", "sm")}这 ${gone.length} 处都去掉，再解析</button><span class="small muted">${names}不会执行</span></div>`;
 }
 
 function segCard(s, i) {
@@ -341,11 +365,10 @@ function renderConditions() {
 function checkHtml() {
   const c = S.check; const parts = [];
   (S.notes || []).forEach((n) => parts.push(notice(n.severity, "alert", "提示", esc(n.message))));
-  if (!c) {
-    intentIssues().forEach((i) => parts.push(notice("error", "alert", "暂不执行", esc(i.message))));
-    return parts.join("");
-  }
-  c.issues.filter((i) => !i.condition_id).forEach((i) => parts.push(notice("error", "alert", "", esc(i.message))));
+  const { n, rest } = onCards(c ? c.issues.filter((i) => !i.condition_id) : intentIssues(), ["unsupported", "refused"]);
+  if (n) parts.push(notice("error", "alert", "暂不执行", `第 2 步还有 ${n} 处要处理`));
+  rest.forEach((i) => parts.push(notice("error", "alert", c ? "" : "暂不执行", esc(i.message))));
+  if (!c) return parts.join("");
   c.conflicts.forEach((x, k) => { const [t, ic] = SEV[x.severity] || ["提示", "info"]; parts.push(notice(x.severity, ic, t, esc(x.message) + (x.fix ? ` <button class="btn tiny" data-act="fix" data-k="${k}">加上这一条</button>` : ""))); });
   return parts.join("");
 }
@@ -641,7 +664,7 @@ document.addEventListener("click", async (ev) => {
   else if (a === "screen") doScreen();
   else if (a === "add") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), metric: "pe_ttm", op: "<=", value: 30, basis: "absolute", label: "我加的条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
   else if (a === "fix") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), ...S.check.conflicts[Number(t.dataset.k)].fix, basis: "absolute", label: "补充条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
-  else if (a === "rewrite") { const q = rewrite(S.query, S.segments[i]); $("#q").value = q; doParse(q); }
+  else if (a === "rewrite" || a === "rewrite-all") { const q = rewrite(S.query, ...(a === "rewrite" ? [S.segments[i]] : droppable())); $("#q").value = q; doParse(q); }
   else if (a === "del") { S.strategy.conditions.splice(i, 1); renderConditions(); runCheck(); markStale(); }
   else if (a === "u-ind-del") { S.strategy.universe.industries = S.strategy.universe.industries.filter((c) => c !== t.dataset.code); renderConditions(); runCheck(); markStale(); }
   else if (a === "u-exind-del") { S.strategy.universe.excluded_industries = (S.strategy.universe.excluded_industries || []).filter((c) => c !== t.dataset.code); renderConditions(); runCheck(); markStale(); }
