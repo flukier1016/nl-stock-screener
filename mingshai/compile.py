@@ -108,6 +108,10 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
             pending.append(IntentIssue(code="multiple_universes", text=names,
                                        message="同时提到多个股票池，请明确选择一个后重新解析。"))
 
+    if query.strip() and not pending and all(choices.get(i) == SKIP for i in range(len(segments))):
+        pending.append(IntentIssue(code="no_condition", text="", message="没有识别出任何筛选条件，直接运行会列出全部股票。"
+                                   "请写明指标、行业或说法，例如“市盈率低于 15 倍的银行股”，也可以在下方手动添加条件。"))
+
     u = UNIVERSES_BY_ID[universe.base]
     assumptions = [
         f"股票池：{u.label}" + (f"（{u.note}）" if u.note and universe.base != "all_a" else ""),

@@ -112,7 +112,9 @@ def check_condition(c: Condition) -> str | None:
 def check_strategy(s: Strategy, known_industries: set[str] | None = None) -> list[dict]:
     """返回 [{severity, condition_id, message}]；severity=error 时不允许运行。"""
     issues: list[dict] = []
-    intent_issues = list(s.intent_issues) + inspect_intent(s.query)
+    # “没有任何条件”可以靠手动加条件、加行业解决，其他意图问题要改原句
+    chosen = s.conditions or s.universe.industries or s.universe.excluded_industries or s.universe.base != "all_a"
+    intent_issues = [i for i in s.intent_issues if i.code != "no_condition" or not chosen] + inspect_intent(s.query)
     for issue in {i.code + i.text: i for i in intent_issues}.values():
         issues.append({"severity": "error", "condition_id": None, "code": issue.code,
                        "message": issue.message, "source_text": issue.text})

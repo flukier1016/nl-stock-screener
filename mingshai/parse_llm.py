@@ -5,7 +5,9 @@
 * 输出被 JSON Schema 约束；每个片段再过一遍 :func:`mingshai.guard.check_segment`，
   引用了目录外的 id、数值越界的片段整条拦下，原因展示给用户；
 * 不允许输出任何股票代码、公司名或关于具体公司的数字——选股由确定性引擎完成；
-* 同一句话同时跑规则解析作为对照，前端可以展开看两者差异（AI 验证记录用的也是它）。
+* 同一句话同时跑规则解析作为对照，前端可以展开看两者差异（AI 验证记录用的也是它）；
+* 规则能确定的部分（数字、行业、股票池、剔除项、否定、不支持的逻辑）以规则为准，见 :func:`_verify`。
+  大模型只能补规则没认出来的说法：改了、漏了、凭空多了任何一项，都退回规则解析。
 
 大模型不可用、超时、返回非法 JSON 时，自动退回规则解析，并在页面上写明原因。
 """
@@ -16,6 +18,7 @@ import json
 from . import llm
 from .dsl import ParseResult, Segment
 from .guard import check_segment
+from .parse_rules import normalize, unexplained
 from .parse_rules import parse as rule_parse
 from .registry import CONCEPTS, METRICS, REFUSE_HINT, UNIVERSES
 
@@ -103,7 +106,7 @@ SYSTEM_TMPL = """你是“所以然”选股产品的意图解析器。你的唯
 
 def parse(query: str, industries: dict[str, str], gate=None) -> ParseResult:
     """gate：调用大模型前的限流检查，返回原因时改用规则解析。"""
-    shadow = [s.model_copy(update={"by": "rules"}) for s in _guarded(rule_parse(query, industries), industries)[0]]
+    shadow = _rules(query, industries)
     # 合规前置：整句只有预测涨跌、承诺收益、买卖建议这类内容时，规则层直接拒绝，不调用大模型
     meaningful = [s for s in shadow if s.kind != "unsupported"]
     if meaningful and all(s.kind == "refused" for s in meaningful):
@@ -124,7 +127,6 @@ def parse(query: str, industries: dict[str, str], gate=None) -> ParseResult:
                            fallback_reason=f"大模型解析失败（{e}），已改用规则解析")
     raw, pre_blocked = [], []
     for item in data.get("segments", []):
-        from .parse_rules import normalize
         source_text = str(item.get("text", ""))
         if not source_text.strip() or normalize(source_text) not in normalize(query):
             pre_blocked.append({"segment": item, "reason": "片段不是用户原句中的连续文字"})
@@ -143,29 +145,11 @@ def parse(query: str, industries: dict[str, str], gate=None) -> ParseResult:
             pre_blocked.append({"segment": item, "reason": f"结构不合法：{e}"})
     segs, blocked = _guarded(raw, industries)
     blocked = pre_blocked + blocked
-    # Literal numeric predicates and explicit exclusions can be checked without
-    # asking another model. Never accept a well-formed but different predicate.
-    from .compile import compile_strategy
-    compiled, _, _ = compile_strategy(query, segs)
-    for model_segment in (s for s in segs if s.kind == "explicit"):
-        if not any(s.kind == "explicit" and
-                   (s.metric, s.op, s.value, s.basis) ==
-                   (model_segment.metric, model_segment.op, model_segment.value, model_segment.basis)
-                   for s in shadow):
-            return ParseResult(query=query, mode="rules_fallback", segments=shadow,
-                               fallback_reason="AI 添加了原句未能核验的数值条件，已采用规则解析；模糊意图仍需确认。")
-    for literal in shadow:
-        if literal.kind == "explicit" and not any(
-            (c.metric, c.op, c.value, c.basis) == (literal.metric, literal.op, literal.value, literal.basis)
-            for c in compiled.conditions
-        ):
-            return ParseResult(query=query, mode="rules_fallback", segments=shadow,
-                               fallback_reason="AI 未完整保留写明的数值、比较符或基准，已采用规则解析；未识别部分需先确认。")
-        if literal.kind == "exclude_industry" and not any(
-            s.kind == "exclude_industry" and s.industry_code == literal.industry_code for s in segs
-        ):
-            return ParseResult(query=query, mode="rules_fallback", segments=shadow,
-                               fallback_reason="AI 未保留行业排除要求，已采用规则解析。")
+    if why := _verify(shadow, segs, [str(b["segment"].get("text") or "") for b in blocked]):
+        return ParseResult(query=query, mode="rules_fallback", segments=shadow, fallback_reason=f"{why}，已采用规则解析；未识别部分需先确认。")
+    for text in unexplained(query, [s.text for s in shadow if s.unread], [s.text for s in segs] + [b["segment"].get("text") or "" for b in blocked]):
+        segs.append(Segment(text=text[:60], kind="unsupported", unread=True, by="llm",
+                            reason="AI 和规则都没有解释这几个字，不能当作不存在，请改写或删去"))
     if blocked:
         # A dropped fragment may have been essential to the query. Retain a
         # blocking segment so a partial translation cannot yield normal output.
@@ -181,6 +165,52 @@ def parse(query: str, industries: dict[str, str], gate=None) -> ParseResult:
         latency_ms=info.get("latency_ms"), rules_shadow=shadow,
         assumptions=[f"AI 复述：{data.get('paraphrase', '')}"] + [f"待确认：{q}" for q in data.get("clarify", [])[:3]],
     )
+
+
+def _rules(query: str, industries: dict[str, str]) -> list[Segment]:
+    """规则解析结果。没通过守门器的片段留成“未支持”，不能悄悄少一条。"""
+    ok, blocked = _guarded(rule_parse(query, industries), industries)
+    return [*ok, *(Segment(text=b["segment"]["text"], kind="unsupported", reason=b["reason"]) for b in blocked)]
+
+
+def _facts(segs: list[Segment]) -> dict[str, dict]:
+    """把片段拆成可以逐项比较的事实：类别 → {内容: 来自哪段原话}。"""
+    out: dict[str, dict] = {k: {} for k in ("数值条件", "行业", "行业排除", "股票池", "剔除项", "说法")}
+    for s in segs:
+        if s.kind == "explicit":
+            value = tuple(map(float, s.value)) if isinstance(s.value, list) else s.value
+            out["数值条件"][(s.metric, s.op, value, s.basis)] = s.text
+        elif s.kind in ("industry", "exclude_industry"):
+            out["行业" if s.kind == "industry" else "行业排除"].update(dict.fromkeys(s.industry_codes, s.text))
+        elif s.kind == "universe":
+            out["股票池"][s.universe_id] = s.text
+        elif s.kind == "exclude":
+            out["剔除项"][s.metric] = s.text
+        elif s.kind == "concept":
+            out["说法"][s.concept_id] = s.text
+    return out
+
+
+def _verify(rules: list[Segment], model: list[Segment], blocked: list[str]) -> str:
+    """大模型的理解和规则能确定的部分是否一致；不一致时返回原因。blocked：已被守门器拦下的片段原话。"""
+    flagged = [t for t in map(normalize, [*(s.text for s in model if s.kind in ("unsupported", "refused")), *blocked]) if t]
+    for s in rules:
+        # 规则认出来、但确定做不到的（取反、不支持的期间、预测类），大模型不能当成普通条件放行
+        text = normalize(s.text)
+        if s.kind in ("unsupported", "refused") and not s.unread and not any(t in text or text in t for t in flagged):
+            return f"AI 没有指出“{s.text}”暂不支持"
+    unread = [normalize(s.text) for s in rules if s.unread]
+    ours, theirs = _facts(rules), _facts(model)
+    # 已经有片段被拦下时整句本来就不会执行，只查写死的数字和行业排除，其余留给用户看拦截原因
+    for name in ("数值条件", "行业排除") if blocked else ours:
+        if missing := [text for key, text in ours[name].items() if key not in theirs[name]]:
+            return f"AI 未完整保留原句写明的{name}（“{missing[0]}”）"
+        for key, text in theirs[name].items():
+            # 多出来的内容只能来自规则没认出来的那几段话；写明数字的条件一律要能核验
+            t = normalize(text)
+            if key not in ours[name] and (name == "数值条件" or not any(t in u or u in t for u in unread)):
+                return f"AI 添加了原句未能核验的{name}（“{text}”）"
+    return ""
 
 
 def _guarded(segs: list[Segment], industries: dict[str, str]) -> tuple[list[Segment], list[dict]]:
