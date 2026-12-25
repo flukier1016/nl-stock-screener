@@ -27,7 +27,7 @@ from .intent import scan
 from .lexicon import normalize as normalize  # noqa: PLC0414 —— 大模型解析和测试都从这里取
 from .registry import CONCEPTS, METRICS_BY_ID, REFUSE_PATTERNS
 
-_LIST_GAP = re.compile(r"\s*(?:、|/|&|和|与|及|以及|跟|还有|\s)\s*")
+_LIST_GAP = re.compile(r"\s*的?\s*(?:、|/|&|和|与|及|以及|跟|还有|\s)\s*")
 _COMMA = re.compile(r"\s*,\s*")
 _CLAUSE_END = re.compile(r"\s*(?:的)?\s*(?:[,;。、!?)]|$)")
 _AND = re.compile(r"(?:和|与|及|以及|跟|还有)\s*$")
@@ -118,6 +118,12 @@ class _Parser:
             for m in re.finditer(pat, self.u):
                 if self.free(*m.span()):
                     self.add(*m.span(), "refused", reason=why)
+
+    def ordinals(self) -> None:
+        """“1. 股息率≥3%；2. 市盈率≤12 倍”里的序号不是数值。"""
+        for m in lx.ORDINAL.finditer(self.u):
+            if self.free(*m.span()):
+                self.claim(*m.span())
 
     def additive(self) -> None:
         """“除了高股息，还要低估值”两样都要：“除了……以外”只是连接词，认领掉就行。"""
@@ -267,6 +273,10 @@ class _Parser:
                 return _Pred(i, m.end(), op, kind="sign")
         if m := lx.DOUBLED.match(u, j):
             return _Pred(i, m.end(), ">=", kind="doubled")
+        if (m := lx.PLUS_MINUS.match(u, j)) and (n := lx.read_number(u, m.end())) and n.value > 0:
+            tail = lx.RANGE_TAIL.match(u, n.b) or self._inside(n.b)
+            low = lx.Num(-n.value, n.unit, n.a, n.b)
+            return _Pred(i, tail.end() if tail else n.b, "between", (low, n), kind="range")
         if (m := lx.APPROX_BEFORE.match(u, j)) and (p := self.predicate(m.end())):
             return _Pred(i, p.b, issue="“大概”“左右”没有明确边界，请写成“以上”“以下”或一个区间")
         for op, rx in lx.PREFIX_OPS:
@@ -299,6 +309,9 @@ class _Parser:
             return _Pred(i, s[1], s[0], (n,))
         return self._closed(i, "", n)
 
+    def _inside(self, i: int) -> re.Match | None:
+        return re.compile(r"\s*(?:以下|内|的范围内?)").match(self.u, i)
+
     def _closed(self, i: int, op: str, n: lx.Num) -> _Pred:
         """数字后面还可能跟着“左右”或重复的“以上”。"""
         u = self.u
@@ -320,7 +333,7 @@ class _Parser:
         return _Pred(i, end, op, (n,))
 
     def fits(self, mention: _Mention, p: _Pred) -> bool:
-        return bool(mention.metrics) and all(isinstance(self.convert(mid, sign, p), tuple) for mid, sign in mention.metrics)
+        return not p.issue and bool(mention.metrics) and all(isinstance(self.convert(mid, sign, p), tuple) for mid, sign in mention.metrics)
 
     def convert(self, metric: str, sign: int, p: _Pred) -> tuple[str, float | list[float], str, str] | str:
         """(比较符, 数值, 基准, 说明)；单位对不上或有歧义时返回原因。"""
@@ -397,6 +410,10 @@ class _Parser:
                 k += 1
                 group.append(ms[k])
             preds, a, b = list(chain(k)), group[0].a, group[-1].b
+            if each := self._respectively(group):
+                floor = each
+                k += 1
+                continue
             if preds:
                 b = preds[-1].b
                 if group[-1].bare in ("<=", ">=") and "没" in self.u[group[-1].a:group[-1].b]:
@@ -416,6 +433,38 @@ class _Parser:
                 self._add_numbers(group, preds, a, b)
                 floor = b
             k += 1
+
+    def _respectively(self, group: list[_Mention]) -> int:
+        """“PE 和 PB 分别低于 15 倍和 1 倍”：几个指标按顺序各配一个数。返回认领到哪里，0 表示不是这种句式。"""
+        u, pairs = self.u, [pair for g in group for pair in g.metrics]
+        m = re.compile(r"\s*(?:都|要|得|需)*分别").match(u, group[-1].b)
+        if not m or len(pairs) < 2:
+            return 0
+        pos, shared, preds = lx.LINK.match(u, m.end()).end(), "", []
+        for op, rx in lx.PREFIX_OPS:
+            if hit := rx.match(u, pos):
+                shared, pos = op, hit.end()
+                break
+        while n := lx.read_number(u, pos):
+            tail = self.suffix(n.b)
+            preds.append(_Pred(n.a, tail[1] if tail else n.b, tail[0] if tail else "", (n,)))
+            gap = re.compile(r"\s*(?:、|,|/|和|与|及|跟|以及)\s*").match(u, preds[-1].b)
+            if not gap or not lx.read_number(u, gap.end()):
+                break
+            pos = gap.end()
+        a, b = group[0].a, preds[-1].b if preds else m.end()
+        ops = {p.op for p in preds if p.op} | ({shared} if shared else set())
+        ok = len(preds) == len(pairs) and len(ops) == 1 and not lx.APPROX_AFTER.match(u, b)
+        got = [self.convert(mid, sign, _Pred(p.a, p.b, next(iter(ops)), p.nums)) for (mid, sign), p in zip(pairs, preds, strict=False)] if ok else []
+        bad = next((g for g in got if isinstance(g, str)), "" if ok else "“分别”后面的数字和前面的指标对不上，请一条一条写")
+        if span := self.negated(a, b):
+            a, b, bad = *span, NEG_NUMBER
+        if bad:
+            self.add(a, b, "unsupported", reason=bad)
+        else:
+            for (mid, _), (op, value, basis, note) in zip(pairs, got, strict=True):
+                self.add(a, b, "explicit", metric=mid, op=op, value=value, basis=basis, reason=note)
+        return b
 
     def _shared(self, end: int, nxt: _Mention) -> bool:
         """两个指标共用后面那个比较：PE 和 PB 都低于行业中位数。逗号隔开时必须写了“都”。"""
@@ -523,6 +572,7 @@ class _Parser:
     @staticmethod
     def _residue(piece: str) -> str:
         """去掉无害词以后还剩什么。否定词即使夹在口水话里也不能丢。"""
+        piece = lx.CLOSING.sub("", piece)
         core = lx.HARMLESS.sub("", piece)
         return core or "".join(lx.CANNOT_DROP.findall(re.sub(r"有没有|不过|不仅仅?|不但|不光|不只|不限行业|行业不限|特别|别的", "", piece)))
 
@@ -544,13 +594,14 @@ class _Parser:
             reason = reason or f"“{core}”没有认出来，不能确定整句的意思，请换个写法"
             lo = a
         shown = re.sub(r"^(?:的|有|是)+|(?:的|吧|呢)+$", "", self.t[lo:b].strip()) or self.t[lo:b].strip()
-        self.found.append((lo, Segment(text=shown[:60], kind="unsupported", reason=reason or lx.UNKNOWN)))
+        self.found.append((lo, Segment(text=shown[:60], kind="unsupported", reason=reason or lx.UNKNOWN, unread=True)))
 
     def mention_anywhere(self, text: str) -> bool:
         return any(rx.search(text) for rx, _, _ in lx.METRICS)
 
     def run(self) -> list[Segment]:
         self.blocked()
+        self.ordinals()
         self.additive()
         self.items()
         self.numbers()
@@ -586,6 +637,23 @@ def _to_unit(metric: str, unit: str, v: float, given: str) -> float | str:
 
 def parse(query: str, industries: dict[str, str] | None = None) -> list[Segment]:
     return _Parser(query, industries or {}).run() if (query or "").strip() else []
+
+
+def unexplained(query: str, unread: list[str], explained: list[str]) -> list[str]:
+    """规则没认出来的几段原话里，哪些字连 `explained`（别处给出的解释）也没有覆盖到。"""
+    t = lx.normalize(query)
+    covered = [False] * len(t)
+    for text in filter(None, map(lx.normalize, explained)):
+        for m in re.finditer(re.escape(text), t):
+            covered[m.start():m.end()] = [True] * len(text)
+    out = []
+    for text in filter(None, map(lx.normalize, unread)):
+        at = t.find(text)
+        if at < 0:
+            continue
+        rest = "".join(ch if not covered[at + k] else " " for k, ch in enumerate(text))
+        out += [x for x in re.split(r"[\s,;。、!?]+", rest) if _Parser._residue(lx.fold(x))]
+    return out
 
 
 def _dedupe(segs: list[Segment]) -> list[Segment]:

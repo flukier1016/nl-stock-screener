@@ -87,6 +87,7 @@ class Segment(BaseModel):
     industry: str | None = None          # 行业名；大类（如“医药”）展开成多个时用顿号连接
     industry_codes: list[str] = Field(default_factory=list)   # 行业指数 thscode（对上行业表后）
     reason: str = ""
+    unread: bool = False                 # 未支持片段里，哪些是“没认出来的字”，哪些是“认出来了但做不到”（False）
     by: Literal["rules", "llm"] = "rules"
 
 

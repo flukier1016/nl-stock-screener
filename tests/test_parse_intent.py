@@ -14,7 +14,8 @@ from mingshai.registry import CONCEPTS
 from mingshai.store import load_demo
 
 DS = load_demo()
-NAMES = {code: name for name, code in DS.industries.items()}
+INDUSTRIES = DS.industries
+NAMES = {code: name for name, code in INDUSTRIES.items()}
 
 
 def understand(query: str) -> tuple[dict | None, list[str]]:
@@ -147,3 +148,21 @@ def test_every_digit_and_negator_is_accounted_for():
             rest = rest.replace(s.text, "|")
         assert not re.search(r"[\d不没非除别无未]", rest), (query, rest)
     assert ran > 200
+
+
+def test_a_sentence_without_any_condition_does_not_list_the_whole_market():
+    strategy, _, _ = compile_strategy("帮我找几只股票", parse("帮我找几只股票", INDUSTRIES))
+    assert [i["code"] for i in check_strategy(strategy)] == ["no_condition"]
+    strategy.universe.industries = [INDUSTRIES["银行"]]              # 手动选了行业，就不再拦
+    assert not check_strategy(strategy)
+    assert not check_strategy(compile_strategy("不要ST", parse("不要ST", INDUSTRIES))[0])
+
+
+def test_words_in_any_combination_never_crash():
+    """两个词反复拼接、夹在两条正常条件中间：可以拦下，不能报错。"""
+    words = ["不要", "除了", "银行、", "市盈率", "15倍", "和", "低于", "的", "没有", "近60日", "都", "到", "分别", "跌", "上市", "年", "1.",
+             "左右", "大概", "中位数", "行业", "以上", "只看", "st", "营收", "净利润", "增速", "最", "一"]
+    for a in words:
+        for b in words:
+            parse(f"市盈率{a}15倍{b}股息率{b}{a}3%", DS.industries)
+    assert understand("市盈率大概15倍股息率3%")[0] is None
