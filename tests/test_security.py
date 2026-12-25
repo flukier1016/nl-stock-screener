@@ -91,3 +91,15 @@ def test_repo_has_no_secrets_or_personal_paths():
     pat = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}|/Users/[a-z]|-----BEGIN [A-Z ]*PRIVATE KEY-----")
     hits = [str(p.relative_to(root)) for p in tracked if pat.search(p.read_text(encoding="utf-8", errors="ignore"))]
     assert hits == []
+
+
+def test_question_length_is_checked_at_every_entry(client):
+    """输入框限制 300 字，直接调接口也一样；只有空格的请求不能当成“没有条件”放行。"""
+    long = "高股息" * 101
+    strategy = {"query": long, "conditions": [{"id": "c1", "metric": "pe_ttm", "op": "<=", "value": 15}]}
+    calls = [("/api/parse", {"query": long}), ("/api/parse", {"query": "   "}), ("/api/compile", {"query": long, "segments": []}),
+             *((f"/api/{x}", {"strategy": strategy}) for x in ("check", "screen", "explain", "strategies")), ("/api/evidence", {"strategy": strategy, "query": "600000"})]
+    for path, body in calls:
+        assert client.post(f"{path}?data=demo", json=body, headers={"X-Client-Id": "t"}).status_code == 422, path
+    ok = client.post("/api/parse?data=demo", json={"query": "  高股息\n"}).json()
+    assert ok["parse"]["query"] == "高股息" and ok["strategy"]["conditions"]

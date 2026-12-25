@@ -202,9 +202,11 @@ def complete_json(system: str, user: str, schema: dict, max_tokens: int = 4000, 
     """返回 (解析后的 JSON, 调用信息)。失败抛 LLMError，由调用方决定兜底。"""
     text, info = _call(kind, system, user, schema, max_tokens)
     try:
-        return json.loads(_strip_fence(text)), info
-    except json.JSONDecodeError as e:
+        data = json.loads(_strip_fence(text))
+        json.dumps(data, allow_nan=False)        # NaN、1e999 读得进来，但写不回页面
+    except (ValueError, RecursionError) as e:
         raise LLMError("大模型返回的不是合法 JSON，已放弃该输出") from e
+    return data, info
 
 
 def complete_text(system: str, user: str, max_tokens: int = 1200) -> tuple[str, dict]:

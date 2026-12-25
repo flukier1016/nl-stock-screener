@@ -139,6 +139,14 @@ def test_compile_choices_and_skip():
     assert len(s1.conditions) != len(s3.conditions)
 
 
+def test_what_cannot_be_done_cannot_be_skipped():
+    """页面上没有这个入口；直接调接口也不能把“没认出来”的要求跳过去，再按剩下的条件运行。"""
+    query = "护城河深，市盈率低于15倍"
+    segs = parse(query, {})
+    skipped, _, _ = compile_strategy(query, segs, {i: "__skip__" for i in range(len(segs))})
+    assert not skipped.conditions and [i.text for i in skipped.intent_issues] == ["护城河深"]
+
+
 def test_compile_flags_conflicting_universes():
     segs = parse("大盘股和小盘股", {})
     s, _, notes = compile_strategy("q", segs)

@@ -16,16 +16,17 @@ from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import conflicts, engine, explain, llm, monitors, parse_llm
 from .compile import compile_strategy, describe
-from .dsl import Segment, Strategy
+from .dsl import QUERY_MAX, Segment, Strategy
 from .guard import check_strategy
 from .registry import CONCEPTS_BY_ID, METRICS_BY_ID, REFUSE_HINT, catalog
 from .store import Dataset, Store
@@ -198,11 +199,11 @@ def industries(request: Request):
 
 # ── 解析与编译 ──────────────────────────────────────────────────────
 class ParseIn(BaseModel):
-    query: str = Field(min_length=1, max_length=300)
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=QUERY_MAX)]
 
 
 class CompileIn(BaseModel):
-    query: str
+    query: str = Field(max_length=QUERY_MAX)
     segments: list[Segment]
     choices: dict[int, str] = Field(default_factory=dict)
 

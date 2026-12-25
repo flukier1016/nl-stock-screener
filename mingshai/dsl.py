@@ -17,6 +17,7 @@ SegmentKind = Literal[
     "concept", "explicit", "universe", "industry", "exclude_industry", "exclude", "unsupported", "refused",
 ]
 ENGINE_VERSION = "screen-v2"
+QUERY_MAX = 300                    # 一句话最长多少字，和页面输入框一致
 
 
 class Condition(BaseModel):
@@ -49,7 +50,7 @@ class IntentIssue(BaseModel):
 
 class Strategy(BaseModel):
     name: str = ""
-    query: str = ""
+    query: str = Field(default="", max_length=QUERY_MAX)
     universe: UniverseSpec = Field(default_factory=UniverseSpec)
     conditions: list[Condition] = Field(default_factory=list)
     near_miss_tolerance: float = 0.20

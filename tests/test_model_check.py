@@ -1,6 +1,8 @@
 """大模型的输出逐项和规则核对：只能补规则没认出来的说法，不能改、不能漏、不能凭空多。模型用打桩代替，不联网。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from mingshai import llm, parse_llm
@@ -131,3 +133,112 @@ def test_model_may_not_turn_an_ordinary_word_into_an_industry(monkeypatch, query
     """“相对保险”说的是稳妥。规则看见了“保险”却没当行业，大模型也不能把它当行业。"""
     result, strategy, errors = _ask_model(monkeypatch, query, _item(text, "industry", industry=name), PE15)
     assert result.mode == "rules_fallback" and errors and not strategy.universe.industries
+
+
+# ── 放回原句再读一遍：生词解释对了，整句的结构仍由规则把关 ─────────────────
+
+def _rules_items(query):
+    """规则已经认出来的部分，模型原样照抄。"""
+    out = []
+    for s in parse(query, INDUSTRIES):
+        if not s.unread:
+            lo, hi = s.value if isinstance(s.value, list) else (s.value, None)
+            out.append(_item(s.text, s.kind, basis=s.basis, reason=s.reason, concept_id=s.concept_id, option_id=s.option_id, metric=s.metric,
+                             op=s.op, value=lo, value_hi=hi, universe_id=s.universe_id, industry=s.industry))
+    return out
+
+
+def _explain(monkeypatch, query, quote, kind, name):
+    key = {"concept": "concept_id", "universe": "universe_id"}.get(kind, "industry")
+    return _ask_model(monkeypatch, query, *_rules_items(query), _item(quote, kind, **{key: name}))
+
+
+STRONG, CARS = ("concept", "roe_high"), ("industry", "汽车整车")
+
+
+@pytest.mark.parametrize(("query", "quote", "meaning"), [
+    ("如果护城河深，市盈率低于15倍就行", "护城河深", STRONG),                      # 条件句
+    ("如果护城河深，市盈率低于15倍就行", "如果护城河深", STRONG),                  # 连“如果”一起引用也一样
+    ("护城河深的话，市盈率低于15倍", "护城河深的话", STRONG),
+    ("护城河要是深的话，市盈率低于15倍", "护城河要是深的话", STRONG),              # “要是”夹在中间
+    ("护城河深的公司和市盈率低于15倍的公司", "护城河深的公司和", STRONG),          # 两拨公司
+    ("护城河深的银行股，市盈率低于15倍的煤炭股", "护城河深", STRONG),              # 各有各的条件
+    ("护城河深的也可以，市盈率低于15倍", "护城河深", STRONG),                      # 许可
+    ("护城河深的银行股都不要，市盈率低于15倍", "护城河深", STRONG),                # 只剔除一部分
+    ("不要护城河深的，市盈率低于15倍", "护城河深", STRONG),                        # 取反
+    ("不要护城河深的，市盈率低于15倍", "不要护城河深", STRONG),
+    ("市盈率低于15倍，护城河深的不要", "护城河深的不要", STRONG),
+    ("没有护城河的公司，市盈率低于15倍", "没有护城河", STRONG),
+    ("护城河不深的，市盈率低于15倍", "护城河不深", STRONG),
+    ("以前护城河深，市盈率低于15倍", "以前护城河深", STRONG),                      # 说的是过去
+    ("护城河深吗，市盈率低于15倍", "护城河深吗", STRONG),                          # 在提问
+    ("护城河深、管理层靠谱的公司", "护城河深、管理层靠谱", STRONG),                # 两件事当成一件
+    ("不要造车新势力，市盈率低于15倍", "造车新势力", CARS),                        # 剔除读成保留
+    ("不要造车新势力，市盈率低于15倍", "不要造车新势力", CARS),
+    ("像造车新势力那样的，市盈率低于15倍", "造车新势力", CARS),                    # 举例
+    ("分红率超过70%的公司", "分红率超过70%", ("concept", "div_high")),              # 数字不能悄悄丢掉
+    ("PEG小于1，市盈率低于15倍", "PEG小于1", ("concept", "val_low")),
+    ("市值大于五百亿的银行股", "市值大于五百亿", ("universe", "hs300")),
+    ("护城河比同行深的公司", "护城河比同行深", STRONG),                            # 比较
+    ("护城河越来越深的公司", "护城河越来越深", STRONG),                            # 趋势
+    ("造车新势力，市盈率低于15倍", "造车新势力", ("exclude_industry", "汽车整车")),  # 保留读成剔除
+])
+def test_a_word_the_model_explains_is_put_back_before_running(monkeypatch, query, quote, meaning):
+    result, _, errors = _explain(monkeypatch, query, quote, *meaning)
+    assert errors, result
+
+
+@pytest.mark.parametrize(("query", "quote", "meaning"), [
+    ("护城河深，市盈率低于15倍", "护城河深", STRONG),
+    ("护城河深的公司，市盈率低于15倍", "护城河深的公司", STRONG),
+    ("护城河深的银行股", "护城河深的", STRONG),
+    ("有很深的护城河，市盈率低于15倍", "有很深的护城河", STRONG),
+    ("最好护城河比较深一点，市盈率低于15倍", "护城河比较深一点", STRONG),
+    ("公司要有很强的定价权", "要有很强的定价权", STRONG),
+    ("银行股里护城河深的，市盈率低于15倍", "护城河深", STRONG),
+    ("跌起来也抗揍的，股息率高于4%", "跌起来也抗揍", ("concept", "px_stable")),
+    ("给我来几只业务蒸蒸日上的半导体公司", "业务蒸蒸日上", ("concept", "growth_high")),
+    ("只看造车新势力的股票", "造车新势力", CARS),
+    ("不锈钢公司，市盈率低于15倍", "不锈钢公司", ("industry", "钢铁")),             # “不锈钢、无人机”里的不是否定
+    ("无人机公司，市盈率低于50倍", "无人机", ("industry", "军工装备")),
+    ("帮我找点好公司", "好公司", STRONG),
+    ("行业里的巨无霸，市盈率低于15倍", "行业里的巨无霸", ("universe", "hs300")),
+    ("不要造车新势力，市盈率低于15倍", "造车新势力", ("exclude_industry", "汽车整车")),
+    ("不要造车新势力，市盈率低于15倍", "不要造车新势力", ("exclude_industry", "汽车整车")),
+    ("造车新势力除外，市盈率低于15倍", "造车新势力", ("exclude_industry", "汽车整车")),
+    ("造车新势力除外，市盈率低于15倍", "造车新势力除外", ("exclude_industry", "汽车整车")),
+    ("剔除造车新势力，市盈率低于15倍", "剔除造车新势力", ("exclude_industry", "汽车整车")),
+])
+def test_ordinary_sentences_run_once_the_word_is_explained(monkeypatch, query, quote, meaning):
+    result, strategy, errors = _explain(monkeypatch, query, quote, *meaning)
+    assert result.mode == "llm" and not errors, (result.fallback_reason, errors)
+    kind, name = meaning
+    if kind == "concept":
+        assert name in {c.concept_id for c in strategy.conditions}
+    elif kind == "universe":
+        assert strategy.universe.base == name
+    else:
+        assert INDUSTRIES[name] in (strategy.universe.industries if kind == "industry" else strategy.universe.excluded_industries)
+
+
+ODD = [None, "", "x", 0, -1, 1.5, True, [], {}, [None], ["x"], {"a": 1}, float("nan"), float("inf"), "10", "很多", [10, 15]]
+
+
+def test_malformed_model_output_never_breaks_the_page(monkeypatch):
+    """缺字段、类型不对、NaN、嵌套几千层：要么退回规则解析，要么拦下，不能报错，也不能执行别的意思。"""
+    query = "护城河深，市盈率在10到15倍之间"
+    good = [*_rules_items(query), _item("护城河深", "concept", concept_id="roe_high")]
+    shapes = [*ODD, *({"segments": good, "clarify": [], "paraphrase": "", key: x} for key in ("segments", "clarify", "paraphrase") for x in ODD)]
+    shapes += [{"segments": [*good[:i], {**good[i], key: x}, *good[i + 1:]]} for i in range(len(good)) for key in [*good[i], "value_hi"] for x in ODD]
+    texts = [json.dumps(x, ensure_ascii=False) for x in shapes] + ["", "[", "[" * 5000, "NaN", '{"segments": [1e999]}', "你好", "```json\n{}\n```"]
+    monkeypatch.setattr(llm, "available", lambda: True)
+    released = 0
+    for text in texts:
+        monkeypatch.setattr(llm, "_call", lambda *a, text=text, **k: (text, {"model": "stub"}))
+        result = parse_llm.parse(query, INDUSTRIES)
+        json.dumps(result.model_dump(mode="json"), allow_nan=False)
+        strategy, _, _ = compile_strategy(query, result.segments)
+        if not [i for i in check_strategy(strategy) if i["severity"] == "error"]:
+            released += 1
+            assert {(c.metric, c.op, str(c.value)) for c in strategy.conditions} == {("pe_ttm", "between", "[10.0, 15.0]"), ("roe_ann", ">=", "15.0")}, text
+    assert 0 < released < len(texts) / 2

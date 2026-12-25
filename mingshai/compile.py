@@ -56,7 +56,7 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
 
     for i, seg in enumerate(segments):
         choice = choices.get(i)
-        if choice == SKIP:
+        if choice == SKIP and seg.kind not in ("unsupported", "refused"):       # 做不到的要求只能改写，不能跳过
             continue
         if seg.kind in ("industry", "exclude_industry") and not seg.industry_codes:
             pending.append(IntentIssue(code="unsupported", text=seg.text, message=f"“{seg.text}”没有对应到行业代码，请刷新页面后重新解析。"))
