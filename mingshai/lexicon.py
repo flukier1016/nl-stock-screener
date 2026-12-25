@@ -593,7 +593,7 @@ HARMLESS = re.compile("|".join(sorted((re.escape(w) for w in """
 权限
 行业不限 不限行业 所有行业 全部行业 全行业 行业 板块 领域 想买点 想买 打算买 准备买 买点 保留 只保留 留下 只留下 就行 就好 即可 就可以 老师 朋友 大家 大概意思 意思 可以 能 会 能够 属性 特征 特点 风格 这样 这样的 那样的 样的 之类的 之类 等等 等 分别
 and with that are is the of stocks stock companies company please find me show give a an in which have has only
-""".split()), key=len, reverse=True)))
+""".split()), key=len, reverse=True)) + r"|[\U0001F600-\U0001F60F\U0001F970🙂🤔🙏👍👌💪🎉✨💰\uFE0F\U0001F3FB-\U0001F3FF]")   # 笑脸、点赞不改变要求；👎❌😡 这类可能是“不要”，仍要问
 # “高股息，低估值，都可以”是满足其一；“银行、证券都可以”是两个行业都看
 ANY_OK = re.compile(r"(?:这些|以上|哪[个种条]|这?[两二三四几](?:个|种|项|条|者)(?:条件|要求|指标)?)?的?(?P<also>也|都|全都?)(?:可以|行|成|好|ok)(?=\s*(?:的|了|吧|啊|哈)*\s*(?:[,;。、!?]|$))")
 # “低估值（市盈率低于 20 倍）”“高股息，也就是股息率 2% 以上”：后面写明了口径

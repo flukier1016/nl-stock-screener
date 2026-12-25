@@ -1182,7 +1182,7 @@ class _Parser:
         end = _CLAUSE_STOP.search(self.u, gap.end()).start() if gap else 0
         end = min([end, *(x for x, _, z in self.found if gap and x > gap.end() and z.kind in ("industry", "universe"))])      # ……，5 个点以上的银行股
         one = self._only_a_number(s, gap.end(), end) if end and self.u[gap.end():end].strip() else None
-        return (end, one) if one else None
+        return (self.predicate(gap.end()).b, one) if one else None       # 只认到数字为止，后面的“的行业”留给整句骨架去看
 
     def _only_a_number(self, s: Segment, a: int, b: int) -> Segment | None:
         """“高股息（2% 以上）”：括号里只有一个数，说的就是这个概念的那项指标。"""

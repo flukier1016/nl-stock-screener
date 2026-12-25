@@ -802,6 +802,13 @@
   {"id": "r10-001", "tag": "口语", "q": "ROE高的，20以上 营收下滑", "block": "any"},
   {"id": "r10-002", "tag": "口语", "q": "ROE高的，20以上，营收下滑", "run": {"conditions": [["roe_ann", ">=", 20], ["rev_yoy", "<", 0]]}},
   {"id": "r10-003", "tag": "口语", "q": "ROE高的，20以上的净利润增长", "run": {"conditions": [["np_yoy", ">=", 20]], "concepts": ["roe_high"]}},
-  {"id": "r10-004", "tag": "口语", "q": "要股息高的，5个点以上的银行股", "run": {"conditions": [["div_yield", ">=", 5]], "industries": ["银行"]}}
+  {"id": "r10-004", "tag": "口语", "q": "要股息高的，5个点以上的银行股", "run": {"conditions": [["div_yield", ">=", 5]], "industries": ["银行"]}},
+  {"id": "r11-001", "tag": "number-next", "q": "股息高的，5个点以上的行业", "block": "any"},
+  {"id": "r11-002", "tag": "number-next", "q": "股息高的，5个点以上的股票", "run": {"conditions": [["div_yield", ">=", 5]]}},
+  {"id": "r11-003", "tag": "number-next", "q": "股息高的，5个点以上的银行股", "run": {"conditions": [["div_yield", ">=", 5]], "industries": ["银行"]}},
+  {"id": "r11-004", "tag": "emoji", "q": "股息率高于3%的银行股😀", "run": {"conditions": [["div_yield", ">", 3]], "industries": ["银行"]}},
+  {"id": "r11-005", "tag": "emoji", "q": "股息率高于3%，银行股👍🏻", "run": {"conditions": [["div_yield", ">", 3]], "industries": ["银行"]}},
+  {"id": "r11-006", "tag": "emoji", "q": "银行股👎，股息率高于3%", "block": "any"},
+  {"id": "r11-007", "tag": "emoji", "q": "❌银行，股息率高于3%", "block": "any"}
 ]
 }

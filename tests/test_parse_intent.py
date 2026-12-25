@@ -488,3 +488,12 @@ def test_no_function_is_silently_replaced_by_a_later_one_with_the_same_name():
             names = [f.name for f in scope.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and not f.decorator_list]
             twice += [f"{path.name}: {n}" for n in set(names) if names.count(n) > 1]
     assert not twice
+
+
+def test_friendly_emoji_are_ignored_but_disapproving_ones_are_asked_about():
+    plain = understand("股息率高于3%的银行股")[0]
+    for q in ("股息率高于3%的银行股😀", "😊股息率高于3%🙏的银行股👍🏻", "股息率高于3%的银行股，谢谢🙏"):
+        assert understand(q)[0] == plain and not [s for s in parse(q, INDUSTRIES) if s.unread], q
+    for q in ("银行股👎，股息率高于3%", "❌银行，股息率高于3%", "白酒💩，股息率高于3%", "银行股😡，股息率高于3%"):
+        segs = [s for s in parse(q, INDUSTRIES) if s.unread]
+        assert segs and not any(s.spot for s in segs), q     # 可能是“不要”，只能请用户写清楚，也不给“去掉”按钮
