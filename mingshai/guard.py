@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import math
+import re
 
+from . import industries as ind
 from .dsl import Condition, Segment, Strategy
 from .intent import inspect_intent
 from .registry import BASES, CONCEPTS_BY_ID, METRICS_BY_ID, OPS, UNIVERSES_BY_ID
@@ -82,14 +84,16 @@ def check_segment(seg: Segment, industries: dict[str, str]) -> tuple[Segment | N
             return None, f"没有股票池 {seg.universe_id!r}"
         return seg, None
     if k in ("industry", "exclude_industry"):
-        name = (seg.industry or "").strip()
-        code = resolve_industry(name, industries)
-        if code is None:
-            return seg.model_copy(update={
-                "kind": "unsupported",
-                "reason": f"没有找到名为“{name}”的同花顺行业，请用支持的行业名称改写后重新解析",
-            }), None
-        return seg.model_copy(update={"industry_code": code}), None
+        names: list[str] = []
+        for word in filter(None, (w.strip() for w in re.split(r"[、,，]", seg.industry or ""))):
+            hits, why = ind.resolve(word, industries)
+            if not hits:
+                return seg.model_copy(update={"kind": "unsupported", "reason": why}), None
+            names += [n for n in hits if n not in names]
+        if not names:
+            return seg.model_copy(update={"kind": "unsupported", "reason": "没有写行业名称"}), None
+        return seg.model_copy(update={"industry": "、".join(names),
+                                      "industry_codes": [industries[n] for n in names]}), None
     if k == "exclude":
         if seg.metric not in EXCLUDE_FLAGS:
             return None, f"不认识的剔除项 {seg.metric!r}"
@@ -99,20 +103,6 @@ def check_segment(seg: Segment, industries: dict[str, str]) -> tuple[Segment | N
             return seg.model_copy(update={"reason": "无法转为数据条件"}), None
         return seg, None
     return None, f"未知片段类型 {k!r}"
-
-
-def resolve_industry(name: str, industries: dict[str, str]) -> str | None:
-    """行业名 → thscode。先精确，再"行业名包含用户说的词"，有多个时取名字最短的。"""
-    if not name:
-        return None
-    if name in industries:
-        return industries[name]
-    hits = [n for n in industries if name in n]
-    if not hits:
-        hits = [n for n in industries if n in name and len(n) >= 2]
-    if not hits:
-        return None
-    return industries[min(hits, key=len)]
 
 
 def check_condition(c: Condition) -> str | None:

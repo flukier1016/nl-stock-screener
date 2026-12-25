@@ -1,0 +1,149 @@
+"""规则解析的性质测试：不靠一条条例句，而是检查“换个说法结果不变”“加个否定绝不反着执行”“没有字被悄悄丢掉”。"""
+from __future__ import annotations
+
+import random
+import re
+
+import pytest
+
+from mingshai import industries, lexicon as lx
+from mingshai.compile import compile_strategy
+from mingshai.guard import check_segment, check_strategy
+from mingshai.parse_rules import parse
+from mingshai.registry import CONCEPTS
+from mingshai.store import load_demo
+
+DS = load_demo()
+NAMES = {code: name for name, code in DS.industries.items()}
+
+
+def understand(query: str) -> tuple[dict | None, list[str]]:
+    """(执行时真正生效的内容, 拦截原因代码)；被拦下时第一项为 None。"""
+    segs = [s for s, err in (check_segment(s, DS.industries) for s in parse(query, DS.industries)) if s and not err]
+    strategy, _, _ = compile_strategy(query, segs)
+    codes = [i.get("code") or "invalid" for i in check_strategy(strategy, set(NAMES)) if i["severity"] == "error"]
+    if codes:
+        return None, codes
+    u = strategy.universe
+    return {"conditions": sorted((c.metric, c.op, str(c.value), c.basis) for c in strategy.conditions),
+            "universe": u.base, "industries": sorted(NAMES[c] for c in u.industries),
+            "excluded": sorted(NAMES[c] for c in u.excluded_industries), "bj": u.exclude_bj, "days": u.min_listed_days}, []
+
+
+# 每条都能单独执行，彼此不冲突，可以任意拼接
+CLAUSES = ["市盈率低于15倍", "股息率不低于3%", "ROE大于12%", "营收增速超过10%", "负债率在20%到60%之间", "近60日涨幅不超过25%",
+           "日均成交额大于5000万", "上市超过3年", "现金流好", "走势相对稳定", "不要ST", "剔除钢铁和煤炭", "沪深300成分股"]
+
+
+def merged(parts: list[str]) -> dict:
+    got = [understand(p)[0] for p in parts]
+    assert all(got), parts
+    return {"conditions": sorted({c for g in got for c in g["conditions"]}),
+            "universe": next((g["universe"] for g in got if g["universe"] != "all_a"), "all_a"),
+            "industries": sorted({i for g in got for i in g["industries"]}),
+            "excluded": sorted({i for g in got for i in g["excluded"]}),
+            "bj": any(g["bj"] for g in got), "days": max(g["days"] for g in got)}
+
+
+@pytest.mark.parametrize("sep", ["，", "、", "；", " ", "，并且", "，同时", "，而且", "，还要", "\n", "。"])
+def test_joining_clauses_keeps_every_condition(sep):
+    rng = random.Random(7)
+    for _ in range(40):
+        parts = rng.sample(CLAUSES, 3)
+        got, codes = understand(sep.join(parts))
+        assert got == merged(parts), (sep.join(parts), codes)
+
+
+def test_order_of_clauses_does_not_matter():
+    rng = random.Random(11)
+    for _ in range(60):
+        parts = rng.sample(CLAUSES, 4)
+        shuffled = rng.sample(parts, 4)
+        assert understand("，".join(parts)) == understand("，".join(shuffled)), (parts, shuffled)
+
+
+@pytest.mark.parametrize("wrap", ["帮我找{}的股票", "请问有哪些{}的公司？", "想要{}的，谢谢", "筛选一下{}的标的吧", "我想找一些{}的个股"])
+def test_polite_wrapping_changes_nothing(wrap):
+    for clause in CLAUSES:
+        assert understand(wrap.format(clause)) == understand(clause), wrap.format(clause)
+
+
+@pytest.mark.parametrize("a,b", [
+    ("市盈率低于15倍", "PE<15"), ("市盈率低于15倍", "ＰＥ低于１５倍"), ("市盈率低于15倍", "市盈率低于十五倍"), ("市盈率低于15倍", "低于15倍的市盈率"),
+    ("市盈率低于15倍", "市盈率小于15"), ("市盈率低于15倍", "市盈率要低于15倍"), ("股息率3%以上", "股息率不低于百分之三"), ("股息率3%以上", "股息率至少3个点"),
+    ("股息率3%以上", "3%以上的股息率"), ("ROE在10%到20%之间", "ROE介于10%和20%之间"), ("ROE在10%到20%之间", "净资产收益率10%-20%"),
+    ("日均成交额大于5000万", "日均成交额大于0.5亿"), ("日均成交额大于5000万", "近20日日均成交额超过五千万元"),
+    ("近一年涨幅大于20%", "近250个交易日涨幅大于20%"), ("近3个月跌幅大于20%", "近60日涨幅小于-20%"), ("上市满3年", "上市1095天以上"),
+    ("营收和净利润增速都超过20%", "营收增速超过20%，净利润增速超过20%"), ("PE和PB都低于行业中位数", "PE低于行业中位数，PB低于同行中位数"),
+    ("不要银行", "剔除银行股"), ("不要银行", "银行除外"), ("不要银行", "非银行"), ("不要银行", "把银行去掉"), ("不要银行", "除了银行以外的"),
+    ("净利润翻倍", "净利润同比增长100%以上"), ("负债率不到一半", "负债率低于50%"), ("毛利率三成以上", "毛利率不低于30%"),
+])
+def test_equivalent_wordings_mean_the_same(a, b):
+    left, right = understand(a), understand(b)
+    assert left[0] and left == right
+
+
+# ── 否定：绝不能反着执行 ──────────────────────────────────────────────
+CONCEPT_WORDS = [s for c in CONCEPTS for s in c.synonyms]
+
+
+@pytest.mark.parametrize("neg", ["不要{}", "剔除{}的", "不是{}", "非{}", "没有{}", "别选{}的", "排除{}", "{}的不要", "{}的除外", "不{}", "不太{}", "不够{}"])
+def test_negated_concept_never_runs_as_the_concept(neg):
+    for word in CONCEPT_WORDS:
+        query = neg.format(word)
+        got, codes = understand(query)
+        if got is None:
+            continue
+        plain = understand(word)[0]
+        assert plain is None or got != plain, f"“{query}”被当成了“{word}”执行"
+
+
+@pytest.mark.parametrize("neg", ["不要{}", "剔除{}股", "不是{}", "非{}股", "别选{}", "不碰{}", "不含{}", "{}除外", "除{}外", "除了{}", "{}不要", "{}以外", "把{}剔除", "避开{}", "过滤掉{}"])
+def test_negated_industry_is_always_excluded(neg):
+    for name in DS.industries:
+        got, codes = understand(neg.format(name) + "，股息率高于3%")
+        assert got and got["excluded"] == [name] and not got["industries"], (neg.format(name), codes, got)
+
+
+@pytest.mark.parametrize("neg", ["不要{}的", "剔除{}的", "不是{}的", "{}的不要", "排除{}的公司"])
+def test_negated_numbers_are_blocked(neg):
+    for clause in ("市盈率低于15倍", "股息率3%以上", "ROE在10%到20%之间", "近60日涨幅大于10%", "日均成交额大于1亿"):
+        assert understand(neg.format(clause))[0] is None, neg.format(clause)
+
+
+# ── 没有字被悄悄丢掉 ──────────────────────────────────────────────────
+JUNK = ["有护城河", "9", "三", "创业板", "估值分位", "龙头", "靠谱", "更", "最", "市值100亿", "没", "不", "非", "别太", "高", "低", "大", "好"]
+
+
+@pytest.mark.parametrize("junk", JUNK)
+def test_unrecognised_words_always_stop_the_run(junk):
+    for query in (f"{junk}，市盈率低于15倍", f"市盈率低于15倍，{junk}", f"市盈率低于15倍{junk}的银行股"):
+        assert understand(query)[0] is None, query
+
+
+def test_random_text_never_crashes_and_segments_quote_the_query():
+    rng = random.Random(20261225)
+    pieces = CLAUSES + CONCEPT_WORDS + JUNK + list(industries.ALIASES) + ["或", "不要", "除了", "以外", "都", "的", "，", "、", " ", "%", "倍", "到", "15", "3%", "低于", "和", "以上"]
+    for _ in range(1500):
+        query = "".join(rng.choices(pieces, k=rng.randint(1, 7)))
+        text = lx.normalize(query)
+        for s in parse(query, DS.industries):
+            assert s.text and s.text in text, (query, s.text)
+        understand(query)
+
+
+def test_every_digit_and_negator_is_accounted_for():
+    """放行的句子里，每个数字、每个否定词都必须落在某个片段里。"""
+    rng = random.Random(3)
+    pieces = CLAUSES + ["银行股", "高股息", "低估值", "不要银行", "不", "20", "3%", "除白酒外", "不要亏损", "没怎么涨", "以上", "不贵"]
+    ran = 0
+    for _ in range(1500):
+        query = "".join(rng.choices(pieces, k=rng.randint(1, 4)) if rng.random() < .5 else "，".join(rng.choices(pieces, k=rng.randint(1, 4))))
+        if understand(query)[0] is None:
+            continue
+        ran += 1
+        rest = lx.normalize(query)
+        for s in parse(query, DS.industries):
+            rest = rest.replace(s.text, "|")
+        assert not re.search(r"[\d不没非除别无未]", rest), (query, rest)
+    assert ran > 200

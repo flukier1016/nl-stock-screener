@@ -26,6 +26,12 @@ def describe(metric_id: str, op: str, value, basis: str = "absolute") -> str:
     return f"{m.name} {OP_TEXT[op]} {value:g}{m.unit}"
 
 
+def _lower(c: Condition) -> float:
+    if c.op == "between":
+        return c.value[0]
+    return c.value if c.op in (">", ">=") else float("-inf")
+
+
 def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str] | None = None,
                      ) -> tuple[Strategy, list[str], list[dict]]:
     """返回 (策略, 默认假设, 编译期提示)。choices: 片段序号 → 方案 id 或 SKIP。"""
@@ -35,6 +41,9 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
     universes_seen: list[tuple[str, str]] = []
     conds: list[Condition] = []
     sig: set[tuple] = set()
+    singles: list[str] = []         # 点名要的行业
+    groups: list[str] = []          # 由大类展开来的行业
+    asked_new = False               # 原话里写了“不要次新股”
     pending = inspect_intent(query)
 
     def push(metric, op, value, basis, **kw):
@@ -51,12 +60,10 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
             continue
         if seg.kind == "universe" and seg.universe_id:
             universes_seen.append((seg.universe_id, seg.text))
-        elif seg.kind == "industry" and seg.industry_code:
-            if seg.industry_code not in universe.industries:
-                universe.industries.append(seg.industry_code)
-        elif seg.kind == "exclude_industry" and seg.industry_code:
-            if seg.industry_code not in universe.excluded_industries:
-                universe.excluded_industries.append(seg.industry_code)
+        elif seg.kind == "industry":
+            (groups if len(seg.industry_codes) > 1 else singles).extend(seg.industry_codes)
+        elif seg.kind == "exclude_industry":
+            universe.excluded_industries.extend(c for c in seg.industry_codes if c not in universe.excluded_industries)
         elif seg.kind in ("unsupported", "refused"):
             if not any(i.text == seg.text for i in pending):
                 reason = seg.reason.rstrip("。；; ")
@@ -66,7 +73,7 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
             if seg.metric == "st":
                 universe.exclude_st = True
             elif seg.metric == "new":
-                universe.min_listed_days = max(universe.min_listed_days, 365)
+                asked_new = True
             elif seg.metric == "bj":
                 universe.exclude_bj = True
         elif seg.kind == "concept":
@@ -83,6 +90,14 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
             push(seg.metric, seg.op, seg.value, seg.basis, label="你写明的条件",
                  origin="explicit", source_text=seg.text)
 
+    # “金融股，不要银行”是从大类里去掉一个，不是自相矛盾；点名的行业又被剔除，仍交给守门器报冲突
+    kept = [c for c in groups if c not in universe.excluded_industries]
+    universe.industries = list(dict.fromkeys(singles + (kept or groups)))
+    # “上市不到 3 年”和默认的“上市满一年”是两回事：用户自己写了上市时间，就以用户写的为准
+    ages = [c for c in conds if c.metric == "listed_days"]
+    if ages and not asked_new and not any(_lower(c) >= universe.min_listed_days for c in ages):
+        universe.min_listed_days = 0
+
     if universes_seen:
         ids = list(dict.fromkeys(u for u, _ in universes_seen))
         universe.base = ids[0]
@@ -96,7 +111,8 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
     u = UNIVERSES_BY_ID[universe.base]
     assumptions = [
         f"股票池：{u.label}" + (f"（{u.note}）" if u.note and universe.base != "all_a" else ""),
-        "默认剔除 ST 和上市不满一年的新股，可在下方修改。",
+        "默认剔除 ST 和上市不满一年的新股，可在下方修改。" if universe.min_listed_days
+        else "默认剔除 ST。你写明了上市时间，不再另外剔除上市不满一年的新股。",
         f"财务数据统一用 {REPORT_LABELS[REPORT_LATEST]}（三季报还在陆续发布）。",
     ]
     if any(c.basis != "absolute" for c in conds):

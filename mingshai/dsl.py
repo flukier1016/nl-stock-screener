@@ -84,8 +84,8 @@ class Segment(BaseModel):
     value: float | list[float] | None = None
     basis: Basis = "absolute"
     universe_id: str | None = None
-    industry: str | None = None          # 行业名（解析阶段）
-    industry_code: str | None = None     # 行业指数 thscode（对上行业表后）
+    industry: str | None = None          # 行业名；大类（如“医药”）展开成多个时用顿号连接
+    industry_codes: list[str] = Field(default_factory=list)   # 行业指数 thscode（对上行业表后）
     reason: str = ""
     by: Literal["rules", "llm"] = "rules"
 
