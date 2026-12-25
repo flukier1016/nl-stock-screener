@@ -36,6 +36,24 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+def positions(text: str) -> list[int]:
+    """normalize() 之后的每个字，在用户原文里是第几个字。两边对不上时返回空：宁可不给位置，也不指错地方。"""
+    out: list[str] = []
+    at: list[int] = []
+    for i, ch in enumerate(text or ""):
+        for c in unicodedata.normalize("NFKC", _CIRCLED.get(ch, ch)).lower():
+            if c.isspace():
+                if not out or out[-1] == " ":
+                    continue
+                c = " "
+            out.append(c)
+            at.append(i)
+    if out and out[-1] == " ":
+        out.pop()
+        at.pop()
+    return at if "".join(out) == normalize(text) else []
+
+
 def fold(t: str) -> str:
     """等长纠错：繁体转简体、“市盈律”“低与 15 倍”这类同音错字。返回值和输入逐字对齐。"""
     u = "".join(_TRAD.get(ch, ch) for ch in t)

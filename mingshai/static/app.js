@@ -197,16 +197,12 @@ function handleErr(e) {
   toast(e.message || "出错了");
 }
 
-/* 没认出来的几个字在原话的哪里；全角换半角后长度变了就不猜 */
-function locate(q, piece) {
-  const plain = q.normalize("NFKC").toLowerCase();
-  return piece && plain.length === q.length ? plain.indexOf(piece) : -1;
-}
-const swapText = (q, piece, next) => { const at = locate(q, piece); return at < 0 || !next ? "" : q.slice(0, at) + next + q.slice(at + piece.length); };
-/* 去掉这几个字；对不上原文，或者去掉就什么都不剩时返回空 */
-function withoutText(q, piece) {
-  const at = locate(q, piece); if (at < 0) return "";
-  return (q.slice(0, at) + q.slice(at + piece.length)).replace(/([，。、；,;]\s*)(?:的?\s*[，。、；,;]\s*)+/g, "$1").replace(/^[\s，。、；,;]+|[\s，。、；,;]+$/g, "");
+/* 按后端标出的位置改字或去掉几个字。位置按字符数，不能用下标直接切（表情符号占两个） */
+function rewrite(q, s) {
+  if (!s.spot?.length) return "";
+  const cs = Array.from(q), head = cs.slice(0, s.spot[0]).join(""), tail = cs.slice(s.spot[1]).join("");
+  if (s.suggest) return head + s.suggest + tail;
+  return (head + tail).replace(/([，。、；,;]\s*)(?:的?\s*[，。、；,;]\s*)+/g, "$1").replace(/^[\s，。、；,;]+|[\s，。、；,;]+$/g, "");
 }
 
 /* “没有任何条件”可以靠手动加条件、加行业解决，其余意图问题要改原句 */
@@ -217,6 +213,8 @@ function intentIssues() {
 }
 
 /* ── 第 2 步：确认理解 ──────────────────────────────────── */
+const intentBox = () => intentIssues().map((i) => notice("error", "alert", "暂停执行", esc(i.message))).join("");
+
 function renderUnderstand(r) {
   const p = S.parsed; const el = $("#stepUnderstand"); el.classList.remove("hidden");
   const modeBadge = p.mode === "llm" ? `<span class="badge ai">${icon("sparkles", "sm")}AI 解析 · ${esc(p.model || "")}${p.latency_ms ? " · " + (p.latency_ms / 1000).toFixed(1) + "s" : ""}</span>`
@@ -227,7 +225,7 @@ function renderUnderstand(r) {
   const pending = S.assumptions.filter((a) => a.startsWith("待确认"));
   el.innerHTML = `
     <div class="step-h"><span class="step-n">2</span><h2>确认理解</h2><span class="sub">每个词选一种口径，默认已选推荐</span><span class="right">${modeBadge}</span></div>
-    ${intentIssues().map((i) => notice("error", "alert", "暂停执行", esc(i.message))).join("")}
+    <div id="intentBox">${intentBox()}</div>
     ${paraphrase.map((a) => `<div class="paraphrase">${icon("message")}<div>${esc(a)}${pending.length ? `<div class="small muted" style="margin-top:4px">${pending.map(esc).join("　")}</div>` : ""}</div></div>`).join("")}
     ${refused.length ? notice("refused", "shield", "已拒绝", `${refused.map((s) => `“${esc(s.text)}”（${esc(s.reason)}）`).join("；")}。${esc(r?.refuse_hint || "")}`) : ""}
     ${r?.only_refused ? notice("unsup", "info", "", "没有能转成数据条件的部分。试试“股息率 3% 以上”“近 60 日涨幅”这类说法。") : ""}
@@ -248,10 +246,11 @@ function segLabel(s) {
   return "未识别：" + (s.reason || "");
 }
 
-/* 没认出来的字给两条出路：像是写错字就改字，只是背景说明就去掉 */
+/* 没认出来的字给一条出路：像是写错字就改字，看不懂的就去掉。做不到的要求没有位置，只能改原句 */
 function unreadFix(s, i) {
-  const swap = swapText(S.query, s.text, s.suggest), drop = withoutText(S.query, s.text);
-  return swap || drop ? `<div class="seg-fix">${swap ? `<button class="btn tiny" data-act="swap" data-i="${i}">改成“${esc(s.suggest)}”再解析</button> ` : ""}${drop ? `<button class="btn tiny" data-act="drop" data-i="${i}">${icon("x", "sm")}这几个字只是说明，去掉再解析</button>` : ""}</div>` : "";
+  if (!rewrite(S.query, s)) return "";
+  const gone = Array.from(S.query).slice(...s.spot).join("");
+  return `<div class="seg-fix"><button class="btn tiny" data-act="rewrite" data-i="${i}">${s.suggest ? `改成“${esc(s.suggest)}”再解析` : `${icon("x", "sm")}去掉“${esc(gone)}”再解析`}</button>${s.suggest ? "" : `<span class="small muted">去掉的字不会执行</span>`}</div>`;
 }
 
 function segCard(s, i) {
@@ -283,6 +282,7 @@ async function recompile() {
 /* ── 第 3 步：检查条件 ──────────────────────────────────── */
 function renderConditions() {
   const el = $("#stepConditions"); el.classList.remove("hidden");
+  const box = $("#intentBox"); if (box) box.innerHTML = intentBox();       // 手动加了条件以后，第 2 步的提示也要跟着变
   const s = S.strategy; const cat = S.meta.catalog; const inds = S.meta.industries || [];
   const indName = (code) => (S.meta.industryCodes || {})[code] || code;
   const metricsByCat = {};
@@ -635,8 +635,7 @@ document.addEventListener("click", async (ev) => {
   else if (a === "screen") doScreen();
   else if (a === "add") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), metric: "pe_ttm", op: "<=", value: 30, basis: "absolute", label: "我加的条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
   else if (a === "fix") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), ...S.check.conflicts[Number(t.dataset.k)].fix, basis: "absolute", label: "补充条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
-  else if (a === "swap") { const q = swapText(S.query, S.segments[i].text, S.segments[i].suggest); $("#q").value = q; doParse(q); }
-  else if (a === "drop") { const q = withoutText(S.query, S.segments[i].text); $("#q").value = q; doParse(q); }
+  else if (a === "rewrite") { const q = rewrite(S.query, S.segments[i]); $("#q").value = q; doParse(q); }
   else if (a === "del") { S.strategy.conditions.splice(i, 1); renderConditions(); runCheck(); markStale(); }
   else if (a === "u-ind-del") { S.strategy.universe.industries = S.strategy.universe.industries.filter((c) => c !== t.dataset.code); renderConditions(); runCheck(); markStale(); }
   else if (a === "u-exind-del") { S.strategy.universe.excluded_industries = (S.strategy.universe.excluded_industries || []).filter((c) => c !== t.dataset.code); renderConditions(); runCheck(); markStale(); }

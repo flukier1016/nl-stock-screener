@@ -196,16 +196,40 @@ def test_industry_segment_from_an_outdated_page_is_not_silently_dropped():
     assert any("刷新页面" in i["message"] for i in check_strategy(strategy))
 
 
+def rewrite(q: str, seg) -> str:
+    """和页面同一个做法：按后端给的位置改字或去掉。位置按字符数，指的是用户原文。"""
+    a, b = seg.spot
+    return q[:a] + seg.suggest + q[b:]
+
+
 def test_one_character_off_is_asked_about_not_corrected():
     table = {"电网设备": "1", "光伏设备": "2", "银行": "3"}
-    for q, name, fixed in (("光付设备行业，市盈率低于20倍", "光伏设备", "光伏设备行业"), ("股系率高于3%的银行股", "股息率", "股息率高于3%")):
+    for q, name, fixed in (("光付设备行业，市盈率低于20倍", "光伏设备", "光伏设备行业，市盈率低于20倍"),
+                           ("🙂 ＲＯＥ高于１５％，  股系率高于3%的银行股", "股息率", "🙂 ＲＯＥ高于１５％，  股息率高于3%的银行股")):
         segs = parse(q, table)
-        seg = next(s for s in segs if s.unread)
-        assert f"是不是想写“{name}”" in seg.reason and seg.suggest == fixed
+        seg = next(s for s in segs if s.unread and s.suggest)
+        assert f"是不是想写“{name}”" in seg.reason and seg.suggest == name and rewrite(q, seg) == fixed
         strategy, _, _ = compile_strategy(q, segs)
         assert check_strategy(strategy), "只差一个字也要先问，不能自己改了就跑"
     # 有两个都只差一个字时不挑
     assert not any(s.suggest for s in parse("化学制要行业，市盈率低于20倍", {"化学制药": "1", "化学制品": "2"}))
+
+
+@pytest.mark.parametrize(("q", "left"), [
+    ("市盈率低于15倍，15", "市盈率低于15倍，"), ("市盈率低于15倍，看缘分", "市盈率低于15倍，"),
+    ("看缘分，市盈率低于15倍，看缘分", "，市盈率低于15倍，看缘分"),
+    ("股息率超过5%的银行股莎啦列出来就行", "股息率超过5%的银行股"),              # 只去掉没认出来的字，不能把整个小句连条件一起删
+])
+def test_dropping_unread_words_leaves_the_conditions_alone(q, left):
+    seg = next(s for s in parse(q, INDUSTRIES) if s.unread and s.spot)
+    assert not seg.suggest and rewrite(q, seg) == left
+
+
+@pytest.mark.parametrize("q", ["股价低于20元，市盈率低于15倍", "市值超过100亿，市盈率低于15倍", "市盈率低于15倍，但别是周期股", "市盈率低于15倍，不太想碰光刻的", "市盈率"])
+def test_real_requirements_are_never_offered_for_removal(q):
+    """认出来了但做不到的要求、带否定词的话，去掉就变了意思，只能请用户改写。"""
+    segs = [s for s in parse(q, INDUSTRIES) if s.kind == "unsupported"]
+    assert segs and not any(s.spot for s in segs), [(s.text, s.spot) for s in segs]
 
 
 def test_last_word_wins_only_for_the_same_metric():

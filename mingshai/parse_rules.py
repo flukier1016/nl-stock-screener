@@ -96,6 +96,7 @@ class Reading:
 
 class _Parser:
     def __init__(self, query: str, industries: dict[str, str]):
+        self.raw = query
         self.t = lx.normalize(query)
         self.u = lx.fold(self.t)
         self.table = industries
@@ -648,12 +649,17 @@ class _Parser:
         piece = self.u[a:b]
         lead = lx.OPENING.match(piece)
         lo = a + (lead.end() if lead and lead.end() < len(piece) and piece[lead.end():] else 0)
-        text = self.u[lo:b]
+        text, spot, suggest = self.u[lo:b], (lo, b), ""
         reason = next((why for pat, why in (*lx.GAPS, *ind.VAGUE) if re.search(pat, text)), "")
         if not reason and (near := [n for n in self.table if len(core) >= 2 and core in n.lower()]):
             reason = f"行业表里相近的名称是{'、'.join(f'“{n}”' for n in near[:3])}，请用这个名称改写"
         if not reason and self.mention_anywhere(text):
             reason = lx.NO_NUMBER
+        if reason or lx.CANNOT_DROP.search(text):
+            spot = None                                      # 认出来了但做不到的要求、带否定词的话，去掉就变了意思
+        if not reason and (typo := self._one_off(text)):
+            spot, suggest = (lo + typo[0], lo + typo[0] + len(typo[1])), typo[1]
+            reason = f"没有认出来，是不是想写“{suggest}”？"
         if len(core) < 2:                                    # 只剩一两个字时连同整个小句一起显示，否则看不懂
             while a > 0 and not lx.SEPARATORS.match(self.u, a - 1):
                 a -= 1
@@ -662,18 +668,17 @@ class _Parser:
             reason = reason or f"“{core}”没有认出来，不能确定整句的意思，请换个写法"
             lo = a
         shown = re.sub(r"^(?:的|有|是)+|(?:的|吧|呢)+$", "", self.t[lo:b].strip()) or self.t[lo:b].strip()
-        suggest = ""
-        if near := self._one_off(lx.fold(shown)):
-            suggest = shown[:near[0]] + near[1] + shown[near[0] + len(near[1]):]
-            reason = f"没有认出来，是不是想写“{near[1]}”？"
+        at = lx.positions(self.raw) if spot else []
         self.unread.append((lo, b))
-        self.found.append((lo, Segment(text=shown[:60], kind="unsupported", reason=reason or lx.UNKNOWN, unread=True, suggest=suggest if len(shown) <= 60 else "")))
+        self.found.append((lo, Segment(text=shown[:60], kind="unsupported", reason=reason or lx.UNKNOWN, unread=True, suggest=suggest,
+                                       spot=[at[spot[0]], at[spot[1] - 1] + 1] if at else [])))
 
     def _one_off(self, text: str) -> tuple[int, str] | None:
-        """只差一个字的行业或指标名：(位置, 正确写法)。只拿来问用户，不自动改：“电力设备”和“电网设备”也只差一个字。"""
-        hits = {(w, s) for w in (*self.table, *lx.METRIC_WORDS) if len(w) >= 3 for s in range(len(text) - len(w) + 1)
-                if sum(x != y for x, y in zip(text[s:s + len(w)], w, strict=True)) == 1}
-        return next(((s, w) for w, s in hits), None) if len(hits) == 1 else None
+        """只差一个字的行业或指标名：(位置, 正确写法)。只拿来问用户，不自动改：“毛利率”和“净利率”也只差一个字。"""
+        words = {w for w in (*(n.lower() for n in self.table), *lx.METRIC_WORDS) if len(w) >= 3}
+        hits = {(s, w) for w in words for s in range(len(text) - len(w) + 1)
+                if text[s:s + len(w)] not in words and sum(x != y for x, y in zip(text[s:s + len(w)], w, strict=True)) == 1}
+        return hits.pop() if len(hits) == 1 else None
 
     def mention_anywhere(self, text: str) -> bool:
         return any(rx.search(text) for rx, _, _ in lx.METRICS)
