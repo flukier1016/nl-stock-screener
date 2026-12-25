@@ -341,9 +341,10 @@ async def _fin_indicators(cli: FuyaoClient, work, st: State, codes: list[str], r
     work.execute("""CREATE TABLE IF NOT EXISTS raw_fin_status (thscode VARCHAR, report VARCHAR, code INTEGER,
                     message VARCHAR, request_id VARCHAR, fetched_at VARCHAR)""")
     # 全量和日更都是"只补缺"：取到过的（股票, 报告期）不重复请求；新服务器没有工作库时等同全量。
-    # 答复是“没有数据”的不算取到：公司晚披露时，隔几天重问才补得上
-    done = {(c, r) for c, r, code, at in work.execute(
-        "SELECT thscode, report, MIN(code), MAX(fetched_at) FROM raw_fin_status GROUP BY ALL").fetchall() if code == 0 or _recent(at)}
+    # 答复是“没有数据”、或者答复成功但里面没有数字的，都不算取到：公司晚披露时，隔几天重问才补得上
+    have = set(work.execute("SELECT DISTINCT thscode, report FROM raw_fin WHERE value IS NOT NULL").fetchall())
+    done = {(c, r) for c, r, at in work.execute("SELECT thscode, report, MAX(fetched_at) FROM raw_fin_status GROUP BY ALL").fetchall()
+            if (c, r) in have or _recent(at)}
     todo = [(c, r) for c in codes for r in FIN_REPORTS if (c, r) not in done]
     total = len(codes) * len(FIN_REPORTS)
     st.step("财务指标" + ("（日更补缺）" if refresh else ""), done=total - len(todo), total=total)

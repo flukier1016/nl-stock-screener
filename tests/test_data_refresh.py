@@ -15,6 +15,7 @@ from mingshai.data.quality import SOURCE_FIELDS, quality_report
 from mingshai.store import load_demo
 
 DAY = pd.Timestamp
+NAN = float("nan")
 
 
 def events(*rows) -> pd.DataFrame:
@@ -103,6 +104,25 @@ def test_reports_published_late_are_fetched_again_after_a_few_days(tmp_path):
     assert refresh()[2] == [] and build._missing_summary(work) == {"财务指标": {}, "利润表": {}}
 
 
+def test_empty_but_successful_reply_is_asked_again(tmp_path):
+    """接口答复成功、里面却没有数字，不算取到；以前会当成已完成，再也不问。"""
+    class Empty(LateReporter):
+        async def fin_indicators(self, code, report):
+            self.asked.append((code, report))
+            full = self.ready or code != "LATE"
+            return {"request_id": "r2", "data": {"abilities": [{"indicators": [{"index_id": "assets_debt_ratio", "value": "42" if full else None}]}] if full or report != "2026-2" else []}}
+
+    work, state, cli = duckdb.connect(), build.State(tmp_path / "state.json"), Empty()
+    assert pd.isna(asyncio.run(build._fin_indicators(cli, work, state, ["OK", "LATE"], True))["debt_ratio"].get("LATE", NAN))
+    cli.ready = True
+    cli.asked.clear()
+    asyncio.run(build._fin_indicators(cli, work, state, ["OK", "LATE"], True))
+    assert cli.asked == []                                       # 刚问过，先不重复请求
+    age(work, "raw_fin_status", 4)
+    assert asyncio.run(build._fin_indicators(cli, work, state, ["OK", "LATE"], True))["debt_ratio"]["LATE"] == 42.0
+    assert {c for c, _ in cli.asked} == {"LATE"}
+
+
 def test_old_price_dumps_are_pruned_without_touching_anything_else(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "DUMPS", tmp_path)
     for day in (11, 12, 13, 14, 15):
@@ -130,6 +150,38 @@ def test_half_fetched_source_is_not_published(field):
     frame.loc[frame.index % 2 == 0, field] = None
     report = quality_report(frame)
     assert not report["ok"] and report["errors"] == [f"{SOURCE_FIELDS[field]}只覆盖50.0%的股票，低于发布下限85%"]
+
+
+def test_missing_price_history_or_dividend_events_are_not_published():
+    """历史行情只剩最近几天、或者除权除息一条都没取到时，最新价还在，以前会照样发布。"""
+    def live() -> pd.DataFrame:
+        frame = load_demo().frame.reset_index()
+        for name in SOURCE_FIELDS:
+            frame[name] = 1.0
+        return frame
+
+    assert quality_report(live())["ok"], quality_report(live())["errors"]
+    short = live()
+    short[["vol_60d", "mdd_120d", "ret_20d", "ret_60d", "ret_250d"]] = None
+    assert any("历史行情" in e for e in quality_report(short)["errors"])
+    silent = live()
+    silent["amt_20d"] = None
+    assert any("成交额" in e for e in quality_report(silent)["errors"])
+    unpaid = live()
+    unpaid["div_yield"] = 0.0
+    assert any("分红" in e for e in quality_report(unpaid)["errors"])
+    assert quality_report(unpaid, mode="demo")["ok"]
+
+
+def test_events_after_the_last_trade_do_not_touch_a_halted_price():
+    """停牌以后才除权的，收盘价还是除权前的，分红和送转都不能先算进去。"""
+    from mingshai.data.features import adjusted_returns, price_features
+    days = pd.bdate_range("2026-06-01", "2026-10-14")
+    daily = pd.concat([pd.DataFrame({"thscode": "ON", "date": days, "close_price": 10.0, "turnover": 1e8}),
+                       pd.DataFrame({"thscode": "HALT", "date": days[days < DAY("2026-09-01")], "close_price": 10.0, "turnover": 1e8})])
+    ev = events(("HALT", "2026-07-01", 0.5, 0, 0), ("HALT", "2026-09-15", 0.3, 1.0, 0), ("ON", "2026-07-01", 0.5, 0, 0))
+    got = price_features(adjusted_returns(daily, ev), ev, days[-1])["div_yield"]
+    assert got["HALT"] == pytest.approx(5.0) and got["ON"] == pytest.approx(5.0)
 
 
 def test_windows_count_the_stocks_own_trading_days():

@@ -56,6 +56,7 @@ def dividends_per_current_share(events: pd.DataFrame, since: pd.Timestamp, until
 
     分红按除权前的“旧股”派发。10 转 4 派 5 元之后，每 1 股旧股变成 1.4 股，摊到现在每股只有 0.357 元；
     直接拿 0.5 元去除除权后的股价，股息率会高估四成。所以每笔分红都要除以当天及之后全部送转、配股的连乘。
+    配股虽然要花钱认购，也一样折算：这样算出来的股息率等于“近一年分红总额 ÷ 现在的总市值”。
     """
     ev = events[(events["ex_date"] > since) & (events["ex_date"] <= until)].copy()
     num = ["dividend_per_share", "per_share_bonus", "allotment_ratio"]
@@ -99,7 +100,9 @@ def price_features(d: pd.DataFrame, events: pd.DataFrame | None, as_of: pd.Times
     f = pd.DataFrame(out).set_index("thscode")
     f["div_sum_12m"] = 0.0
     if events is not None and len(events):
-        s = dividends_per_current_share(events, as_of - pd.Timedelta(days=365), as_of)
+        # 停牌以后才除权的，最后的收盘价还是除权前的，分红和送转都不能先算进去
+        traded = pd.to_datetime(events["thscode"].map(f["price_date"]))
+        s = dividends_per_current_share(events[events["ex_date"] <= traded], as_of - pd.Timedelta(days=365), as_of)
         f.loc[f.index.intersection(s.index), "div_sum_12m"] = s
     f["div_yield"] = np.where(f["last_close"] > 0, f["div_sum_12m"] / f["last_close"] * 100, np.nan)
     return f

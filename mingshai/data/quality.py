@@ -5,9 +5,12 @@ import pandas as pd
 from pathlib import Path
 
 
-# 四个数据来源各看一个有代表性的字段。正常都在 98% 以上，明显偏低说明那一步只取回了一部分
-SOURCE_FIELDS = {"pb_mrq": "估值", "last_close": "行情", "debt_ratio": "财务指标", "rev_h1_26": "利润表"}
+# 每个数据来源看一个有代表性的字段。正常都在 96% 以上，明显偏低说明那一步只取回了一部分。
+# 行情要看三个：最新价还在，不等于 250 天的历史和成交额也在
+SOURCE_FIELDS = {"pb_mrq": "估值", "last_close": "最新行情", "ret_250d": "历史行情", "amt_20d": "成交额", "debt_ratio": "财务指标", "rev_h1_26": "利润表"}
 SOURCE_FLOOR = 0.85
+# 除权除息没取到时，股息率全是 0 而不是缺失，只能看有分红的公司占多少（2026 年 10 月是 67%）
+PAYER_FLOOR = 0.30
 
 
 class DataQualityError(ValueError):
@@ -98,6 +101,10 @@ def quality_report(frame: pd.DataFrame, *, mode: str = "live") -> dict:
         coverage[field] = float(pd.to_numeric(frame[field], errors="coerce").notna().mean()) if count else 0
         if coverage[field] < SOURCE_FLOOR:
             errors.append(f"{source}只覆盖{coverage[field]:.1%}的股票，低于发布下限{SOURCE_FLOOR:.0%}")
+    if mode == "live" and "div_yield" in frame and count:
+        coverage["dividend_payers"] = float((pd.to_numeric(frame["div_yield"], errors="coerce") > 0).mean())
+        if coverage["dividend_payers"] < PAYER_FLOOR:
+            errors.append(f"近一年有现金分红的股票只占{coverage['dividend_payers']:.1%}，低于发布下限{PAYER_FLOOR:.0%}，除权除息数据可能没取全")
     return {"ok": not errors, "errors": errors, "critical_coverage": coverage, "rows": count}
 
 
