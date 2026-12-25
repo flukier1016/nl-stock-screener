@@ -1,10 +1,11 @@
 """冲突与张力识别：在运行前告诉用户"这组条件哪里会打架"。
 
-四类提示，严重程度从高到低：
+五类提示，严重程度从高到低：
 
-* ``conflict``      —— 逻辑上不可能同时满足（同一指标的区间没有交集；两个股票池互斥）；
+* ``conflict``      —— 逻辑上不可能同时满足（同一指标的区间没有交集；两个股票池互斥；上市时间打架）；
 * ``applicability`` —— 口径不适用（用负债率、毛利率去筛银行券商保险）；
 * ``tension``       —— 不矛盾但互相牵制，用真实数据算出"各自满足几只、同时满足几只"；
+* ``negative``      —— 估值写了上限没写下限，亏损公司（市盈率为负）会一起进来；附一条可以直接加上的条件；
 * ``coverage``      —— 某个条件在当前股票池里缺数据的比例过高，结果会偏少。
 
 所有数字都来自当前快照的确定性计算，不让大模型估计。
@@ -17,7 +18,7 @@ import pandas as pd
 
 from .compile import describe
 from .dsl import Condition, Strategy
-from .engine import evaluate, universe_index
+from .engine import evaluate, universe_partition
 from .registry import (
     CONCEPTS_BY_ID,
     FINANCIAL_INDUSTRY_KEYWORDS,
@@ -28,6 +29,9 @@ from .registry import (
 from .store import Dataset
 
 COVERAGE_WARN = 0.80
+# 这几个估值指标为负时代表什么。负数总是“低于 15 倍”，但通常不是用户想找的便宜公司
+NEGATIVE_MEANS = {"pe_ttm": "亏损公司的市盈率是负数", "pb_mrq": "净资产为负的公司，市净率也是负数",
+                  "pcf_ttm": "经营现金流为负的公司，市现率也是负数"}
 
 
 def _interval(c: Condition) -> tuple[float, float, bool, bool]:
@@ -43,7 +47,7 @@ def _interval(c: Condition) -> tuple[float, float, bool, bool]:
 
 def check(ds: Dataset, s: Strategy) -> list[dict]:
     out: list[dict] = []
-    idx, _ = universe_index(ds, s)
+    idx, _, unknown = universe_partition(ds, s)
 
     # 1. 同一指标的绝对区间无交集
     by_metric: dict[str, list[Condition]] = {}
@@ -51,8 +55,6 @@ def check(ds: Dataset, s: Strategy) -> list[dict]:
         if c.basis == "absolute":
             by_metric.setdefault(c.metric, []).append(c)
     for metric, cs in by_metric.items():
-        if len(cs) < 2:
-            continue
         lo, hi, lo_inc, hi_inc = -math.inf, math.inf, False, False
         for c in cs:
             a, b, ai, bi = _interval(c)
@@ -60,12 +62,19 @@ def check(ds: Dataset, s: Strategy) -> list[dict]:
                 lo, lo_inc = a, ai
             if b < hi or (b == hi and not bi):
                 hi, hi_inc = b, bi
-        if lo > hi or (lo == hi and not (lo_inc and hi_inc)):
+        if len(cs) > 1 and (lo > hi or (lo == hi and not (lo_inc and hi_inc))):
             out.append({
                 "severity": "conflict", "condition_ids": [c.id for c in cs],
                 "message": f"{METRICS_BY_ID[metric].name} 的要求互相矛盾（"
                            + "；".join(describe(c.metric, c.op, c.value) for c in cs)
                            + "），结果必然是 0 只。",
+            })
+
+        if metric == "listed_days" and hi < s.universe.min_listed_days:
+            out.append({
+                "severity": "conflict", "condition_ids": [c.id for c in cs],
+                "message": f"“{describe(metric, cs[0].op, cs[0].value)}”和股票池里的“上市满 {s.universe.min_listed_days} 天”"
+                           "不可能同时满足，请把上市时间限制改成 0 天。",
             })
 
     # 2. 金融行业口径不适用
@@ -95,7 +104,24 @@ def check(ds: Dataset, s: Strategy) -> list[dict]:
                 "detail": {"a": int(pa.sum()), "b": int(pb.sum()), "both": int((pa & pb).sum())},
             })
 
-    # 4. 覆盖率
+    # 4. 估值只写了上限：负数也算“低于”
+    passed = _all_pass(evals, list(evals), idx) & ~idx.isin(unknown)      # 和结果页的“入选”同一口径
+    for metric, means in NEGATIVE_MEANS.items():
+        capped = [c for c in s.conditions if c.metric == metric and c.op in ("<", "<=")]
+        if not capped:
+            continue
+        n = int((passed & (ds.frame.loc[idx, metric] < 0)).sum())
+        if n:
+            name = METRICS_BY_ID[metric].name
+            out.append({
+                "severity": "negative", "condition_ids": [c.id for c in capped],
+                "message": f"{means}，也算“{describe(metric, capped[0].op, capped[0].value, capped[0].basis)}”。"
+                           f"满足全部条件的 {int(passed.sum())} 只里有 {n} 只是这种情况；不想要它们，可以加一条“{name} > 0”。",
+                "detail": {"negative": n, "passed": int(passed.sum())},
+                "fix": {"metric": metric, "op": ">", "value": 0},
+            })
+
+    # 5. 覆盖率
     for c in s.conditions:
         e = evals[c.id]
         cov = float((e.status != "missing").mean()) if len(idx) else 0.0

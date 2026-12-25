@@ -160,9 +160,10 @@ a:hover { text-decoration: underline; }
 .notice .i { margin-top: 2px; }
 .notice.refused, .notice.conflict, .notice.error { background: var(--alert-weak); color: var(--alert-2); border-color: color-mix(in srgb, var(--alert) 22%, transparent); }
 .notice.unsup { background: var(--surface-2); color: var(--ink-3); border-color: var(--rule); }
-.notice.applicability, .notice.coverage { background: var(--gold-weak); color: var(--gold); border-color: color-mix(in srgb, var(--gold) 25%, transparent); }
+.notice.applicability, .notice.coverage, .notice.negative { background: var(--gold-weak); color: var(--gold); border-color: color-mix(in srgb, var(--gold) 25%, transparent); }
 .notice.tension { background: var(--navy-weak); color: var(--navy-2); border-color: color-mix(in srgb, var(--navy-2) 20%, transparent); }
 .notice.error { font-weight: 600; }
+.seg-fix { margin-top: 8px; }
 .notice.stale { background: var(--gold-weak); color: var(--gold); border-color: color-mix(in srgb, var(--gold) 30%, transparent); justify-content: space-between; align-items: center; }
 .notice b { margin-right: 6px; font-weight: 650; }
 details.fold { margin-top: 12px; border-top: 1px dashed var(--rule); padding-top: 10px; }

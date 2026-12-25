@@ -281,3 +281,26 @@ def test_pure_refusal_never_reaches_llm(monkeypatch):
     r = parse_llm.parse("明天会涨停的股票", {})
     assert r.mode == "rules" and "合规拦截" in r.fallback_reason
     assert [s.kind for s in r.segments if s.kind != "unsupported"] == ["refused"]
+
+
+# ── 证据查询、旧页面、手动补条件 ────────────────────────────────────────
+def test_ambiguous_name_lists_candidates_instead_of_not_found(client):
+    r = client.post("/api/evidence?data=demo", json={"strategy": {"query": ""}, "query": "演示银行"})
+    assert r.status_code == 404 and "对应" in r.json()["detail"]["message"] and "请输入 6 位代码" in r.json()["detail"]["message"]
+    r = client.post("/api/evidence?data=demo", json={"strategy": {"query": ""}, "query": "不存在的公司"})
+    assert r.status_code == 404 and "没有找到" in r.json()["detail"]["message"]
+
+
+def test_compile_with_unknown_concept_is_a_readable_error(client):
+    body = {"query": "x", "segments": [{"text": "x", "kind": "concept", "concept_id": "gone"}]}
+    r = client.post("/api/compile", json=body)
+    assert r.status_code == 422 and "刷新页面" in r.json()["detail"]["message"]
+
+
+def test_adding_a_condition_by_hand_unlocks_a_sentence_without_conditions(client):
+    strategy = client.post("/api/parse?data=demo", json={"query": "帮我找几只股票"}).json()["strategy"]
+    assert client.post("/api/screen?data=demo", json={"strategy": strategy}).status_code == 422
+    strategy["conditions"].append({"id": "u1", "metric": "pe_ttm", "op": "<", "value": 15, "origin": "user"})
+    assert client.post("/api/check?data=demo", json={"strategy": strategy}).json()["issues"] == []
+    r = client.post("/api/screen?data=demo", json={"strategy": strategy})
+    assert r.status_code == 200 and any(c["severity"] == "negative" and c["fix"] for c in r.json()["conflicts"])

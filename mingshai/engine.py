@@ -73,6 +73,7 @@ def universe_partition(ds: Dataset, s: Strategy) -> tuple[pd.Index, list[dict], 
         mask &= ~f["industry_code"].isin(s.universe.excluded_industries)
         steps.append({"step": "剔除指定行业", "count": int(mask.sum())})
     if s.universe.exclude_st:
+        unknown("is_st", "ST 状态缺失，无法判断是否需要剔除")
         mask &= ~f["is_st"].fillna(False).astype(bool)
         steps.append({"step": "剔除 ST / *ST", "count": int(mask.sum())})
     if s.universe.min_listed_days > 0:
@@ -84,6 +85,39 @@ def universe_partition(ds: Dataset, s: Strategy) -> tuple[pd.Index, list[dict], 
         mask &= f["exchange"] != "BJ"
         steps.append({"step": "剔除北交所", "count": int(mask.sum())})
     return f.index[mask], steps, {c: why for c, why in reasons.items() if mask.at[c]}
+
+
+def universe_checks(ds: Dataset, s: Strategy, code: str) -> list[tuple[str, str]]:
+    """逐项说明一只股票的股票池资格：[(pass / fail / missing, 说明)]。和 universe_partition 用同一组规则。"""
+    r, u, spec = ds.frame.loc[code], UNIVERSES_BY_ID[s.universe.base], s.universe
+    out: list[tuple[str, str]] = []
+    if u.index_thscode:
+        member = r.get(f"in_{u.id}")
+        ok = not pd.isna(member) and bool(member)
+        out.append(("pass", f"是{u.label}成分股") if ok else ("fail", f"不是{u.label}成分股"))
+    ind, name = r.get("industry_code"), r.get("industry_name")
+    if spec.industries or spec.excluded_industries:
+        if pd.isna(ind):
+            out.append(("missing", "所属行业缺失，无法判断是否符合行业要求"))
+        else:
+            if spec.industries:
+                ok = ind in spec.industries
+                out.append(("pass", f"所属行业「{name}」在所选行业内") if ok else ("fail", f"所属行业是「{name}」，不在所选行业内"))
+            if spec.excluded_industries:
+                ok = ind not in spec.excluded_industries
+                out.append(("pass", f"所属行业「{name}」不在剔除之列") if ok else ("fail", f"所属行业「{name}」已被你剔除"))
+    if spec.exclude_st:
+        st = r.get("is_st")
+        out.append(("missing", "ST 状态缺失，无法判断是否需要剔除") if pd.isna(st)
+                   else ("fail", "带 ST 标记，默认剔除") if bool(st) else ("pass", "不带 ST 标记"))
+    if spec.min_listed_days > 0:
+        days = r.get("listed_days")
+        out.append(("missing", "上市日期缺失，无法判断上市年限") if pd.isna(days)
+                   else ("pass", f"上市 {int(days)} 天，满 {spec.min_listed_days} 天") if days >= spec.min_listed_days
+                   else ("fail", f"上市 {int(days)} 天，不满 {spec.min_listed_days} 天"))
+    if spec.exclude_bj:
+        out.append(("fail", "北交所股票，已按设置剔除") if r.get("exchange") == "BJ" else ("pass", "不是北交所股票"))
+    return out
 
 
 def _peer_pool(ds: Dataset, metric: str) -> pd.Series:
@@ -221,7 +255,7 @@ def run(ds: Dataset, s: Strategy) -> dict:
             "universe_missing": universe_missing.get(code, []),
             "fails": [cid for cid, *_, st_, _g in cols if st_[k] == "fail"],
             "missing": [cid for cid, *_, st_, _g in cols if st_[k] == "missing"],
-            "worst_gap": _f(wg[k]),
+            "worst_gap": _f(wg[k]), "halted": ds.halted_since(code),
         })
     counts = {k: int((category == k).sum()) for k in ("passed", "near_miss", "excluded", "missing")}
     fail_dist = {e.cond.id: int((e.status == "fail").sum()) for e in evals}
@@ -275,4 +309,4 @@ def _f(x) -> float | None:
         x = float(x)
     except (TypeError, ValueError):
         return None
-    return None if np.isnan(x) else round(x, 4)
+    return None if np.isnan(x) else round(x, 6)       # 页面靠这几位小数区分“14.99996”和“15”
