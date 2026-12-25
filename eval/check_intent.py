@@ -169,7 +169,7 @@ def main() -> None:
     failed = False
     for path in a.cases or default_files():
         if not path.exists():
-            continue
+            raise SystemExit(f"找不到用例文件：{path}")
         cases = load_cases(path)
         gaps = {c["id"]: c["known_gap"] for c in cases if "known_gap" in c}
         rows = [judge.judge(c) for c in cases]

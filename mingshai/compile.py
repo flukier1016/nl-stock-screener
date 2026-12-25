@@ -58,7 +58,9 @@ def compile_strategy(query: str, segments: list[Segment], choices: dict[int, str
         choice = choices.get(i)
         if choice == SKIP:
             continue
-        if seg.kind == "universe" and seg.universe_id:
+        if seg.kind in ("industry", "exclude_industry") and not seg.industry_codes:
+            pending.append(IntentIssue(code="unsupported", text=seg.text, message=f"“{seg.text}”没有对应到行业代码，请刷新页面后重新解析。"))
+        elif seg.kind == "universe" and seg.universe_id:
             universes_seen.append((seg.universe_id, seg.text))
         elif seg.kind == "industry":
             (groups if len(seg.industry_codes) > 1 else singles).extend(seg.industry_codes)

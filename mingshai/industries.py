@@ -120,9 +120,9 @@ def resolve(name: str, industries: dict[str, str]) -> tuple[list[str], str]:
     hits = [n for n in known.get(_bare(name).lower(), ()) if n in industries]
     if hits:
         return hits, ""
-    near = [n for n in industries if name in n] or [n for n in industries if len(n) >= 2 and n in name]
-    if len(near) == 1:
-        return near, ""
-    if near:
-        return [], f"“{name}”对应多个行业：{'、'.join(sorted(near)[:6])}，请写具体一个"
+    if why := next((why for pat, why in VAGUE if re.fullmatch(pat, name.lower())), ""):
+        return [], why
+    near = sorted(n for n in industries if name in n or (len(n) >= 2 and n in name))
+    if near:                                                 # “能源”不等于“能源金属”：名字相近也不替用户选
+        return [], f"行业表里没有“{name}”，名称相近的有{'、'.join(near[:6])}，请写全名"
     return [], f"没有找到名为“{name}”的同花顺行业，请用支持的行业名称改写后重新解析"

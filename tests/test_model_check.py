@@ -5,6 +5,7 @@ import pytest
 
 from mingshai import llm, parse_llm
 from mingshai.compile import compile_strategy
+from mingshai.dsl import Segment
 from mingshai.guard import check_strategy
 from mingshai.parse_rules import parse
 from mingshai.store import load_demo
@@ -53,3 +54,55 @@ def test_model_may_fill_in_only_what_rules_cannot_read(monkeypatch):
     skipped, _, errors = _ask_model(monkeypatch, query, PE15)
     assert skipped.mode == "llm" and [s.text for s in skipped.segments if s.unread] == ["护城河深"]
     assert errors
+
+
+MOAT = "护城河深，市盈率低于15倍"
+BIG = _item(MOAT, "explicit", metric="pe_ttm", op="<", value=15)            # 引文填成整句话
+
+
+@pytest.mark.parametrize("extra", [
+    _item(MOAT, "industry", industry="银行"),
+    _item("护城河深，市盈率", "industry", industry="银行"),
+    _item(MOAT, "concept", concept_id="div_high"),
+    _item(MOAT, "universe", universe_id="hs300"),
+    _item("护城河深", "exclude", metric="st"),                              # 默认就剔除 ST，等于什么都没解释
+    _item("护城河深", "exclude", metric="bj"),
+    _item("护城河深", "explicit", metric="roe_ann", op=">", value=15),        # 数字不是用户写的
+])
+def test_long_quotes_and_no_op_items_cannot_explain_away_unread_words(monkeypatch, extra):
+    result, strategy, errors = _ask_model(monkeypatch, MOAT, PE15, extra)
+    assert result.mode == "rules_fallback" and errors, result
+    assert strategy == compile_strategy(MOAT, parse(MOAT, INDUSTRIES))[0]
+
+
+def test_quoting_the_whole_sentence_does_not_count_as_reading_it(monkeypatch):
+    result, _, errors = _ask_model(monkeypatch, MOAT, BIG)
+    assert [s.text for s in result.segments if s.unread] == ["护城河深"] and errors
+
+
+def test_model_cannot_swap_the_reading_the_wording_asked_for(monkeypatch):
+    query = "比同行便宜"
+    result, strategy, _ = _ask_model(monkeypatch, query, _item(query, "concept", concept_id="val_low", option_id="pe15"))
+    assert result.mode == "rules_fallback" and "口径" in result.fallback_reason
+    assert {c.basis for c in strategy.conditions} == {"absolute", "industry_median"}
+    # 用户没有指明用哪种口径时，模型可以换一个方案，页面会写明理由
+    result, _, errors = _ask_model(monkeypatch, "估值合理", _item("估值合理", "concept", concept_id="val_fair", option_id="abs_pe"))
+    assert result.mode == "llm" and not errors
+
+
+def test_one_rejected_item_blocks_the_sentence_and_literals_are_still_checked(monkeypatch):
+    broken = _item("护城河深", "concept", concept_id="moat")
+    result, strategy, errors = _ask_model(monkeypatch, MOAT, PE15, broken)
+    assert result.mode == "llm" and result.blocked and errors and strategy.intent_issues
+    for changed in (_item("市盈率低于15倍", "explicit", metric="pe_ttm", op="<", value=50), _item("市盈率低于15倍", "explicit", metric="pb_mrq", op="<", value=15)):
+        assert _ask_model(monkeypatch, MOAT, changed, broken)[0].mode == "rules_fallback"
+    result, _, _ = _ask_model(monkeypatch, "不要银行，护城河深", broken)
+    assert result.mode == "rules_fallback" and "行业排除" in result.fallback_reason
+
+
+def test_rule_segments_rejected_by_the_guard_stay_visible(monkeypatch):
+    bad = Segment(text="市盈率低于15倍", kind="explicit", metric="没有这个指标", op="<", value=15)
+    monkeypatch.setattr(parse_llm, "rule_read", lambda q, i: parse_llm.Reading(text=q, segments=[bad], known=[True] * len(q)))
+    monkeypatch.setattr(llm, "available", lambda: False)
+    result = parse_llm.parse("市盈率低于15倍", INDUSTRIES)
+    assert [s.kind for s in result.segments] == ["unsupported"] and result.segments[0].reason

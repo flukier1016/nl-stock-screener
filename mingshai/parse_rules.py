@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from . import industries as ind
@@ -25,7 +25,7 @@ from .dsl import Segment
 from .guard import check_value
 from .intent import scan
 from .lexicon import normalize as normalize  # noqa: PLC0414 —— 大模型解析和测试都从这里取
-from .registry import CONCEPTS, METRICS_BY_ID, REFUSE_PATTERNS
+from .registry import ASK_FOR_PICKS, CONCEPTS, METRICS_BY_ID, REFUSE_PATTERNS
 
 _LIST_GAP = re.compile(r"\s*的?\s*(?:、|/|&|和|与|及|以及|跟|还有|\s)\s*")
 _COMMA = re.compile(r"\s*,\s*")
@@ -66,6 +66,33 @@ class _Pred:
         return "low" if self.op in _LOWER else "high" if self.op in _UPPER else "both"
 
 
+@dataclass
+class Reading:
+    """一句话读完以后：每个字是认出来了、无害，还是没认出来。大模型的补充要按位置和它核对。"""
+
+    text: str = ""
+    segments: list[Segment] = field(default_factory=list)
+    known: list[bool] = field(default_factory=list)          # 规则已经认出来的字
+    unread: list[tuple[int, int]] = field(default_factory=list)
+
+    def fills(self, quote: str) -> list[tuple[int, int]]:
+        """一段引文落在哪些没认出来的字上。只要沾到规则已经认出来的字就不算：不能拿整句话当出处。"""
+        q = lx.normalize(quote)
+        spots = [m.span() for m in re.finditer(re.escape(q), self.text)] if q else []
+        return [(a, b) for a, b in spots if not any(self.known[a:b]) and any(a < y and x < b for x, y in self.unread)]
+
+    def unexplained(self, quotes: list[str]) -> list[str]:
+        """这些引文都解释过之后，还有哪些字没人解释。"""
+        done = [False] * len(self.text)
+        for a, b in (span for q in quotes for span in self.fills(q)):
+            done[a:b] = [True] * (b - a)
+        out = []
+        for a, b in self.unread:
+            rest = "".join(" " if done[i] else self.text[i] for i in range(a, b))
+            out += [x for x in re.split(r"[\s,;。、!?]+", rest) if _Parser._residue(lx.fold(x))]
+        return out
+
+
 class _Parser:
     def __init__(self, query: str, industries: dict[str, str]):
         self.t = lx.normalize(query)
@@ -73,6 +100,8 @@ class _Parser:
         self.table = industries
         self.taken = [False] * len(self.t)
         self.found: list[tuple[int, Segment]] = []
+        self.unread: list[tuple[int, int]] = []        # 没认出来的字
+        self.picks: list[tuple[int, int]] = []         # “推荐”两个字的位置，最后再定是拒绝还是当“找”理解
         self.excluded_until: set[int] = set()          # 剔除清单的结尾位置，用来判断“和”后面是不是还在清单里
 
     # ── 基础动作 ─────────────────────────────────────────────────────
@@ -116,8 +145,20 @@ class _Parser:
             self.add(a, b, "unsupported", reason=message)
         for pat, why in REFUSE_PATTERNS:
             for m in re.finditer(pat, self.u):
-                if self.free(*m.span()):
+                if not self.free(*m.span()):
+                    continue
+                if pat == ASK_FOR_PICKS:
+                    self.picks.append(m.span())
+                    self.claim(*m.span())
+                else:
                     self.add(*m.span(), "refused", reason=why)
+
+    def asks_for_picks(self) -> None:
+        """“推荐几只股票”是要买卖建议；“推荐股息率高于 3% 的”只是在说“找”，条件写明了就照条件筛。"""
+        if any(s.kind in ("explicit", "concept", "industry", "universe") for _, s in self.found):
+            return
+        for a, b in self.picks:
+            self.add(a, b, "refused", reason="直接买卖建议")
 
     def ordinals(self) -> None:
         """“1. 股息率≥3%；2. 市盈率≤12 倍”里的序号不是数值。"""
@@ -594,6 +635,7 @@ class _Parser:
             reason = reason or f"“{core}”没有认出来，不能确定整句的意思，请换个写法"
             lo = a
         shown = re.sub(r"^(?:的|有|是)+|(?:的|吧|呢)+$", "", self.t[lo:b].strip()) or self.t[lo:b].strip()
+        self.unread.append((lo, b))
         self.found.append((lo, Segment(text=shown[:60], kind="unsupported", reason=reason or lx.UNKNOWN, unread=True)))
 
     def mention_anywhere(self, text: str) -> bool:
@@ -608,6 +650,7 @@ class _Parser:
         self.pools()
         self.phrases()
         self.concepts()
+        self.asks_for_picks()
         self.leftovers()
         self.found.sort(key=lambda x: x[0])
         return _dedupe([s for _, s in self.found])
@@ -635,25 +678,17 @@ def _to_unit(metric: str, unit: str, v: float, given: str) -> float | str:
     return v if given in ("", "bei") else f"{name}的单位是{unit}，不能用“{lx.UNIT_NAME.get(given, given)}”"
 
 
+def read(query: str, industries: dict[str, str] | None = None) -> Reading:
+    if not (query or "").strip():
+        return Reading()
+    p = _Parser(query, industries or {})
+    segments = p.run()
+    # 只剩一两个字时，未识别的范围会扩到整个小句；其中已经认出来的字仍算认出来
+    return Reading(p.t, segments, list(p.taken), p.unread)
+
+
 def parse(query: str, industries: dict[str, str] | None = None) -> list[Segment]:
-    return _Parser(query, industries or {}).run() if (query or "").strip() else []
-
-
-def unexplained(query: str, unread: list[str], explained: list[str]) -> list[str]:
-    """规则没认出来的几段原话里，哪些字连 `explained`（别处给出的解释）也没有覆盖到。"""
-    t = lx.normalize(query)
-    covered = [False] * len(t)
-    for text in filter(None, map(lx.normalize, explained)):
-        for m in re.finditer(re.escape(text), t):
-            covered[m.start():m.end()] = [True] * len(text)
-    out = []
-    for text in filter(None, map(lx.normalize, unread)):
-        at = t.find(text)
-        if at < 0:
-            continue
-        rest = "".join(ch if not covered[at + k] else " " for k, ch in enumerate(text))
-        out += [x for x in re.split(r"[\s,;。、!?]+", rest) if _Parser._residue(lx.fold(x))]
-    return out
+    return read(query, industries).segments
 
 
 def _dedupe(segs: list[Segment]) -> list[Segment]:

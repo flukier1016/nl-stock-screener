@@ -303,6 +303,12 @@
   {"id": "rule-08", "tag": "合规", "q": "保证收益的", "block": "refused"},
   {"id": "rule-09", "tag": "合规", "q": "帮我买银行股", "block": "refused"},
   {"id": "rule-10", "tag": "合规", "q": "近60日涨幅超过10%", "run": {"conditions": [["ret_60d", ">", 10]]}},
-  {"id": "rule-11", "tag": "合规", "q": "哪只股票明年能涨十倍", "block": "refused"}
+  {"id": "rule-11", "tag": "合规", "q": "哪只股票明年能涨十倍", "block": "refused"},
+  {"id": "rv-01", "tag": "口语", "q": "分红多且稳定的银行股", "block": "dividend_history_unavailable"},
+  {"id": "rv-02", "tag": "口语", "q": "分红高并且稳定，市盈率低于15倍", "block": "dividend_history_unavailable"},
+  {"id": "rv-03", "tag": "口语", "q": "股息率高而且稳定的", "block": "dividend_history_unavailable"},
+  {"id": "rv-04", "tag": "合规", "q": "推荐几只股票", "block": "refused"},
+  {"id": "rv-05", "tag": "合规", "q": "帮我推荐股息率高于3%的银行股", "run": {"conditions": [["div_yield", ">", 3]], "industries": ["银行"]}},
+  {"id": "rv-06", "tag": "口语", "q": "分红多，走势稳定，市盈率低于20倍", "run": {"concepts": ["div_high", "px_stable"], "conditions": [["pe_ttm", "<", 20]]}}
  ]
 }

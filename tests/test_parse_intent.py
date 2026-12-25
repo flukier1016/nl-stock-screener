@@ -166,3 +166,30 @@ def test_words_in_any_combination_never_crash():
         for b in words:
             parse(f"市盈率{a}15倍{b}股息率{b}{a}3%", DS.industries)
     assert understand("市盈率大概15倍股息率3%")[0] is None
+
+
+def test_group_minus_one_member_keeps_the_rest():
+    got, codes = understand("金融股，不要银行，市盈率低于15倍")
+    assert got and got["industries"] == ["保险", "证券"] and got["excluded"] == ["银行"], codes
+
+
+def test_recommend_means_find_only_when_conditions_are_written():
+    assert understand("帮我推荐股息率高于3%的")[0] == understand("股息率高于3%")[0]
+    assert understand("请推荐市盈率低于15倍的银行股")[0] == understand("市盈率低于15倍的银行股")[0]
+    for q in ("推荐几只股票", "推荐一下", "推荐明天能涨的银行股", "推荐我买哪只银行股"):
+        assert understand(q)[0] is None and "refused" in understand(q)[1], q
+
+
+def test_similar_industry_names_are_offered_not_chosen():
+    table = {"能源金属": "1", "消费电子": "2", "半导体": "3"}
+    for name in ("能源", "消费", "科技"):
+        names, why = industries.resolve(name, table)
+        assert not names and why, name
+    assert industries.resolve("芯片", table)[0] == ["半导体"] and industries.resolve("能源金属", table)[0] == ["能源金属"]
+
+
+def test_industry_segment_from_an_outdated_page_is_not_silently_dropped():
+    from mingshai.dsl import Segment
+    old = Segment.model_validate({"text": "银行股", "kind": "industry", "industry": "银行", "industry_code": "881155.TI"})
+    strategy, _, _ = compile_strategy("银行股", [old])
+    assert any("刷新页面" in i["message"] for i in check_strategy(strategy))
