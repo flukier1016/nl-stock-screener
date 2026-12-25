@@ -80,6 +80,11 @@ def canonical(conditions: list[tuple]) -> tuple:
     return tuple(sorted(box.items())), tuple(sorted(relative))
 
 
+def still_dropped(kept: list[str], dropped: list[str]) -> list[str]:
+    """写了“只看银行”，再写剔除保险不改变结果，标不标都算对；和保留项冲突的那部分照样比较。"""
+    return sorted(set(dropped) & set(kept) if kept else dropped)
+
+
 class Judge:
     """把标注和解析结果都化成同一种可比较的形状。只依赖公开的数据结构，旧版代码也能跑。"""
 
@@ -104,7 +109,7 @@ class Judge:
                       for t in option.conds]
         return {"conditions": canonical(conds), "universe": run.get("universe", "all_a"),
                 "industries": sorted(run.get("industries", [])),
-                "excluded_industries": sorted(run.get("excluded_industries", [])),
+                "excluded_industries": still_dropped(run.get("industries", []), run.get("excluded_industries", [])),
                 "exclude_bj": bool(run.get("exclude_bj", False)),
                 "min_listed_days": run.get("min_listed_days", 365), "exclude_st": True}
 
@@ -119,7 +124,7 @@ class Judge:
         u = strategy.universe
         shape = {"conditions": canonical([(c.metric, c.op, c.value, c.basis) for c in strategy.conditions]),
                  "universe": u.base, "industries": sorted(self.names[c] for c in u.industries),
-                 "excluded_industries": sorted(self.names[c] for c in u.excluded_industries),
+                 "excluded_industries": still_dropped([self.names[c] for c in u.industries], [self.names[c] for c in u.excluded_industries]),
                  "exclude_bj": u.exclude_bj, "min_listed_days": u.min_listed_days, "exclude_st": u.exclude_st}
         return shape, issues
 

@@ -222,6 +222,8 @@ def test_every_digit_and_negator_is_accounted_for():
         rest = lx.normalize(query)
         for s in parse(query, DS.industries):
             rest = rest.replace(s.text, "|")
+            for word in re.findall(r"“([^”]+)”按", s.reason):       # “没怎么涨”按后面写的数执行：并进了那一条，页面上有说明
+                rest = rest.replace(word, "|")
         assert not re.search(r"[\d不没非除别无未]", rest), (query, rest)
     assert ran > 200
 
