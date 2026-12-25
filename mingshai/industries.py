@@ -101,6 +101,11 @@ def words(industries: dict[str, str]) -> dict[str, tuple[str, ...]]:
     return _words(tuple(sorted(industries)))
 
 
+def named(text: str, industries: dict[str, str]) -> bool:
+    """这几个字里有没有行业词。规则看见了却没当行业，说明在这里是别的意思（“相对保险”），大模型也不能把它当行业。"""
+    return any(w.lower() in text.lower() for w in words(industries))
+
+
 @lru_cache(maxsize=8)
 def _pattern(names: tuple[str, ...]) -> re.Pattern:
     return re.compile("|".join(_CONTEXT.get(w, re.escape(w.lower())) for w in sorted(_words(names), key=lambda w: -len(w))))

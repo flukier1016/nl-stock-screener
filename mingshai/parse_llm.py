@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 
+from . import industries as ind
 from . import llm
 from .dsl import ParseResult, Segment
 from .guard import check_segment
@@ -147,7 +148,7 @@ def parse(query: str, industries: dict[str, str], gate=None) -> ParseResult:
     segs, blocked = _guarded(raw, industries)
     blocked = pre_blocked + blocked
     dropped = [str(b["segment"].get("text") or "") for b in blocked]
-    if why := _verify(reading, shadow, segs, dropped):
+    if why := _verify(reading, shadow, segs, dropped, industries):
         return ParseResult(query=query, mode="rules_fallback", segments=shadow, fallback_reason=f"{why}，已采用规则解析；未识别部分需先确认。")
     for text in reading.unexplained([*(s.text for s in segs), *dropped]):
         segs.append(Segment(text=text[:60], kind="unsupported", unread=True, by="llm",
@@ -193,7 +194,7 @@ def _facts(segs: list[Segment]) -> dict[str, dict]:
     return out
 
 
-def _verify(reading: Reading, rules: list[Segment], model: list[Segment], dropped: list[str]) -> str:
+def _verify(reading: Reading, rules: list[Segment], model: list[Segment], dropped: list[str], industries: dict[str, str]) -> str:
     """大模型的理解和规则能确定的部分是否一致；不一致时返回原因。dropped：已被守门器拦下的片段原话。"""
     flagged = [t for t in map(normalize, [*(s.text for s in model if s.kind in ("unsupported", "refused")), *dropped]) if t]
     for s in rules:
@@ -209,7 +210,7 @@ def _verify(reading: Reading, rules: list[Segment], model: list[Segment], droppe
         for key, text in theirs[name].items():
             # 多出来的内容只能来自规则没认出来的那几个字。数字和剔除项必须能核验：
             # “剔除 ST”本来就默认生效，拿它去解释“护城河深”等于把这句话悄悄丢掉
-            if key not in ours[name] and (name in ("数值条件", "剔除项") or not reading.fills(text)):
+            if key not in ours[name] and (name in ("数值条件", "剔除项") or not reading.fills(text) or (name.startswith("行业") and ind.named(text, industries))):
                 return f"AI 添加了原句未能核验的{name}（“{text}”）"
     if not dropped:
         chosen = {s.concept_id: s.option_id for s in model if s.kind == "concept"}

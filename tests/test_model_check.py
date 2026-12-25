@@ -106,3 +106,10 @@ def test_rule_segments_rejected_by_the_guard_stay_visible(monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: False)
     result = parse_llm.parse("市盈率低于15倍", INDUSTRIES)
     assert [s.kind for s in result.segments] == ["unsupported"] and result.segments[0].reason
+
+
+@pytest.mark.parametrize(("query", "text", "name"), [("相对保险的股票，市盈率低于15倍", "相对保险", "保险"), ("相对保险的股票，市盈率低于15倍", "保险的股票", "保险")])
+def test_model_may_not_turn_an_ordinary_word_into_an_industry(monkeypatch, query, text, name):
+    """“相对保险”说的是稳妥。规则看见了“保险”却没当行业，大模型也不能把它当行业。"""
+    result, strategy, errors = _ask_model(monkeypatch, query, _item(text, "industry", industry=name), PE15)
+    assert result.mode == "rules_fallback" and errors and not strategy.universe.industries

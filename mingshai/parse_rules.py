@@ -8,9 +8,10 @@
 2. 行业和剔除项：先找出并列的一串，再判断整串是保留还是剔除；
 3. 写明数字的条件：指标 + 比较 + 单位，支持区间、几个指标共用一个比较、数字写在前面；
 4. 股票池、固定说法、模糊概念；前后有否定词的一律不执行，不自动取反；
-5. 剩下的字只要不在“无害词”名单里，就列为未识别，整句暂停。
+5. 夹在要求之间的字：“其中”“除此以外”“可以”会改变范围或逻辑，意思确定的照着改，不确定的拦下那条要求；
+6. 剩下的字只要不在“无害词”名单里，就列为未识别，整句暂停。
 
-第 5 步是底线：以前剩下单个字或纯数字会被静默丢掉，“不是银行股”丢了“不是”就变成只选银行股。
+第 6 步是底线：以前剩下单个字或纯数字会被静默丢掉，“不是银行股”丢了“不是”就变成只选银行股。
 现在宁可多问一句，也不悄悄丢字。
 """
 from __future__ import annotations
@@ -41,6 +42,8 @@ _LOWER, _UPPER = {">", ">="}, {"<", "<="}
 _TRIO = {"银行", "证券", "保险", "券商"}
 NEG_NUMBER = "暂不对数值条件自动取反，请直接写需要保留的比较方向"
 NEG_CONCEPT = "暂不支持对这一说法直接取反，请明确写出指标和比较方向"
+ROUGH = "只说了大概，没有确切的数，请写成一个确定的数字"
+_STILL = re.compile(r"\s*了?的?\s*,?\s*(?:不过|但是?|只是|而且|并且|同时|且)?\s*(?:这段时间|这?期间)?\s*")
 HALF_ROE = "目录里的 ROE 是中报乘以 2 的年化值，和“中报 ROE”不是一个数，请写成“ROE 大于 15%”"
 LISTED = "和要剔除的内容列在一起，分不清是也要剔除还是要保留；想保留请另起一句，写成“市盈率要低于 15 倍”这样"
 KEEP_OR_DROP = "分不清“{}”是要保留还是剔除，请写成“只看……”或“不要……”"
@@ -214,6 +217,12 @@ class _Parser:
             if self.free(*m.span()):
                 self.claim(*m.span())
 
+    def keep_out(self) -> None:
+        """“别把医药股算进来”：先把后半截认领掉，前面的“别把”按剔除处理。"""
+        for m in lx.KEEP_OUT.finditer(self.u):
+            if self.free(*m.span("tail")):
+                self.claim(*m.span("tail"))
+
     def additive(self) -> None:
         """“除了高股息，还要低估值”两样都要：“除了……以外”只是连接词，认领掉就行。"""
         for m in lx.ADDITIVE.finditer(self.u):
@@ -354,11 +363,15 @@ class _Parser:
         best: _Mention | None = None
         if m := lx.GROWTH_PAIR.match(u, i):
             order = ("rev_yoy", "np_yoy") if m["rev"] else ("np_yoy", "rev_yoy")      # “分别”要按原文的先后配
-            best = _Mention(i, m.end(), tuple((mid, -1 if m["down"] else 1) for mid in order), bare=self._grew(m.group()))
+            best = _Mention(i, m.end(), tuple((mid, -1 if m["down"] or m["less"] else 1) for mid in order), bare=self._grew(m.group()))
         for m in lx.windows(u, i):
             hit = lx.window_metric(m)
             found = _Mention(i, m.end(), (), hit) if isinstance(hit, str) else _Mention(i, m.end(), (hit,), bare=lx.BARE_MOVE.get(m["label"], ""))
             best = found if best is None or found.b > best.b else best
+        if run := lx.window_list(u, i):
+            end, hits, label = run
+            bad = next((h for h in hits if isinstance(h, str)), "")
+            best = _Mention(i, end, () if bad else tuple(dict.fromkeys(hits)), bad, bare="" if bad else lx.BARE_MOVE.get(label, ""))
         for rx, mid, sign in lx.METRICS:
             if (m := rx.match(u, i)) and (best is None or m.end() > best.b):
                 best = _Mention(i, m.end(), ((mid, sign),), bare=self._grew(m.group()) if mid in lx.GROWTH else "")
@@ -403,7 +416,7 @@ class _Parser:
         """从位置 i 读一段比较；读不出来返回 None，读出来但不能执行的带上原因。"""
         p = self._predicate(i)
         if p and not p.issue and any(n.rough for n in p.nums):
-            return replace(p, issue="只说了大概，没有确切的数，请写成一个确定的数字")
+            return replace(p, issue=ROUGH)
         return p
 
     def _predicate(self, i: int) -> _Pred | None:
@@ -411,7 +424,7 @@ class _Parser:
         j = lx.LINK.match(u, i).end()
         for rx, op in ((lx.POSITIVE, ">"), (lx.NEGATIVE, "<")):
             if m := rx.match(u, j):
-                return _Pred(i, m.end(), op, kind="sign")
+                return _Pred(i, m.end(), op, kind="sign", grew=bool(m["grew"]))
         if m := lx.DOUBLED.match(u, j):
             return _Pred(i, m.end(), ">=", kind="doubled")
         if (m := lx.PLUS_MINUS.match(u, j)) and (n := lx.read_number(u, m.end())) and n.value > 0:
@@ -429,6 +442,14 @@ class _Parser:
                     k = grew.end()
                 n = lx.read_number(u, k)
                 return replace(self._closed(i, op, n), grew=bool(grew)) if n else None
+        if m := lx.THAN.match(u, j):
+            p, n = self.median(m.end()), lx.read_number(u, m.end())
+            if (end := p.b if p else n.b if n else 0) and (side := lx.THAN_SIDE.match(u, end)):
+                op = "<" if side["low"] else ">"
+                if side["vague"] or (by := lx.read_number(u, side.end())):
+                    return _Pred(i, side.end() if side["vague"] else by.b, issue="不清楚要低多少或高多少，可以写“低于行业中位数的 0.8 倍”这样的界限")
+                return _Pred(i, side.end(), op, basis=p.basis, times=p.times, kind="basis", issue=p.issue) if p else _Pred(i, side.end(), op, (n,))
+            return p if p and p.issue else None
         if p := self.median(j):
             if s := self.suffix(p.b):
                 return _Pred(i, s[1], s[0], basis=p.basis, times=p.times, kind="basis", issue=p.issue)
@@ -469,6 +490,8 @@ class _Parser:
     def _closed(self, i: int, op: str, n: lx.Num) -> _Pred:
         """数字后面还可能跟着“左右”或重复的“以上”。"""
         u = self.u
+        if n.rough:
+            return _Pred(i, (self.suffix(n.b) or ("", n.b))[1], issue=ROUGH)
         if m := lx.APPROX_AFTER.match(u, n.b):
             return _Pred(i, m.end(), issue="“左右”没有明确边界，请写成“以上”“以下”或一个区间")
         if shares := self._shares(n.b, n):
@@ -538,6 +561,8 @@ class _Parser:
             else:
                 i += 1
 
+        ms = [self._same_window(x, m) for x, m in zip([None, *ms], ms, strict=False)]
+
         @cache
         def chain(k: int) -> tuple[_Pred, ...]:
             """第 k 处指标后面跟着的比较，最多一低一高两段。后面紧跟别的指标时，要判断数字归谁。"""
@@ -582,6 +607,8 @@ class _Parser:
                 if len(preds) == 1 and (last := self._revised(ms[k], b)):
                     revised = f"按最后说的“{self.t[last.a:last.b].strip()}”执行"
                     preds, b = [last], last.b
+                if any(p.kind == "sign" for p in preds) and any(s < 0 for _, s in ms[k].metrics):
+                    preds = [_Pred(a, b, issue="“下降为负”“跌幅为正”容易读反，请直接写增速或涨跌幅大于 0 还是小于 0")]
                 if group[-1].bare in ("<=", ">=") and "没" in self.u[group[-1].a:group[-1].b]:
                     preds = [_Pred(a, b, issue="“没涨、没跌”后面又写了数字，请改写成“涨幅不超过……”")]
             elif lead := self._leading(floor, group[0].a):
@@ -601,6 +628,12 @@ class _Parser:
                 self._add_numbers(group, preds, a, b, revised)
                 floor = b
             k += 1
+
+    def _same_window(self, prev: _Mention | None, m: _Mention) -> _Mention:
+        """“近一个月是涨的，不过涨幅不超过 10%”：后一个涨幅没写期间，说的就是前面那个月。"""
+        if m.metrics or not prev or prev.bare not in ("<", ">") or prev.metrics[0][0] not in lx.RETURNS or not _STILL.fullmatch(self.u, prev.b, m.a):
+            return m
+        return replace(m, metrics=prev.metrics, issue="") if self.u[m.a:m.b].endswith("涨幅" if prev.metrics[0][1] > 0 else "跌幅") and "涨跌" not in self.u[m.a:m.b] else m
 
     def _respectively(self, group: list[_Mention]) -> int:
         """“PE 和 PB 分别低于 15 倍和 1 倍”：几个指标按顺序各配一个数。返回认领到哪里，0 表示不是这种句式。"""
@@ -909,8 +942,9 @@ class _Parser:
             reason = f"行业表里相近的名称是{'、'.join(f'“{n}”' for n in near[:3])}，请用这个名称改写"
         if not reason and self.mention_anywhere(text):
             reason = lx.NO_NUMBER
-        if reason or lx.CANNOT_DROP.search(text):
-            spot = None                                      # 认出来了但做不到的要求、带否定词的话，去掉就变了意思
+        glued = next((s for x, y, s in self.found if s.kind == "explicit" and x == b), None)
+        if reason or lx.CANNOT_DROP.search(text) or lx.NOT_ASIDE.search(text) or glued:
+            spot = None                                      # 认出来了但做不到的要求、带否定或比较的话，去掉就变了意思；“有息负债率”去掉前两个字就成了另一个指标
         if not reason and (typo := self._one_off(text)):
             spot, suggest = (lo + typo[0], lo + typo[0] + len(typo[1])), typo[1]
             reason = f"没有认出来，是不是想写“{suggest}”？"
@@ -928,11 +962,18 @@ class _Parser:
                                           spot=[at[spot[0]], at[spot[1] - 1] + 1] if at else [])))
 
     def _one_off(self, text: str) -> tuple[int, str] | None:
-        """只差一个字的行业或指标名：(位置, 正确写法)。只拿来问用户，不自动改：“毛利率”和“净利率”也只差一个字。"""
-        words = {w for w in (*(n.lower() for n in self.table), *lx.METRIC_WORDS) if len(w) >= 3}
-        hits = {(s, w) for w in words for s in range(len(text) - len(w) + 1)
-                if text[s:s + len(w)] not in words and sum(x != y for x, y in zip(text[s:s + len(w)], w, strict=True)) == 1}
-        return hits.pop() if len(hits) == 1 else None
+        """只差一个字的行业、指标或概念：(位置, 正确写法)。只拿来问用户，不自动改：“毛利率”和“净利率”也只差一个字。
+
+        差的那个字要是“好、快、高”这类定方向的字就不提：“现金流差”不是把“现金流好”写错了。
+        """
+        words = {w for w in (*(n.lower() for n in self.table), *lx.METRIC_WORDS, *(s.lower() for c in CONCEPTS for s in c.synonyms)) if len(w) >= 3}
+        hits: dict[str, tuple[int, str]] = {}                # 改完以后的样子 → 改哪里；“股息率”和“股息率高”改出来一样，算一种
+        for w in sorted(words, key=lambda w: (len(w), w)):
+            for s in range(len(text) - len(w) + 1):
+                off = [(x, y) for x, y in zip(text[s:s + len(w)], w, strict=True) if x != y]
+                if len(off) == 1 and text[s:s + len(w)] not in words and off[0][1] not in lx.SIDES and not off[0][0].isdigit():
+                    hits.setdefault(text[:s] + w + text[s + len(w):], (s, w))
+        return next(iter(hits.values())) if len(hits) == 1 else None
 
     def mention_anywhere(self, text: str) -> bool:
         return any(rx.search(text) for rx, _, _ in lx.METRICS)
@@ -940,6 +981,7 @@ class _Parser:
     def run(self) -> list[Segment]:
         self.blocked()
         self.ordinals()
+        self.keep_out()
         self.additive()
         self.items()
         self.numbers()

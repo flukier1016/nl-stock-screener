@@ -320,3 +320,154 @@ def test_saying_no_ranking_needed_is_not_a_ranking_request():
         assert understand(q)[0] == want, q
     for q in ("股息率高于4%，不要排名靠后的", "顺序无所谓，股息率高于4%的取前十只", "股息率高于4%，排名靠前"):
         assert understand(q)[0] is None, q
+
+
+# ── 盲测集 3 和第三次代码审查暴露的类 ────────────────────────────────────
+
+@pytest.mark.parametrize("refusal", ["这块别给我选", "那边不要", "这些别给我", "我买不了", "没法买", "那些就别推荐了"])
+@pytest.mark.parametrize(("item", "field", "value"), [("银行", "excluded", ["银行"]), ("白酒和钢铁", "excluded", ["白酒", "钢铁"]), ("北交所", "bj", True)])
+def test_refusing_or_being_unable_to_buy_means_exclude(item, field, value, refusal):
+    got = understand(f"{item}{refusal}，股息率大于3%")[0]
+    assert got and got[field] == value and not got["industries"] and [c[0] for c in got["conditions"]] == ["div_yield"]
+
+
+@pytest.mark.parametrize("verb", ["算进来", "放进来", "选进去", "列进去"])
+@pytest.mark.parametrize("no", ["别把", "不要把", "别再把"])
+def test_keep_something_out_of_the_list(no, verb):
+    assert understand(f"{no}银行和证券{verb}，股息率大于3%")[0]["excluded"] == ["证券", "银行"]
+    assert understand(f"{no}北交所{verb}，股息率大于3%")[0]["bj"]
+    for blocked in ("市盈率高于50倍的", "高股息的", "大盘股"):
+        assert understand(f"{no}{blocked}{verb}")[0] is None, blocked
+
+
+@pytest.mark.parametrize("q", ["我不反对银行股，股息率大于3%", "不排斥银行股，股息率大于3%", "不介意负债率高，股息率大于3%", "别把银行剔除，股息率大于3%",
+                               "不要把银行漏了，股息率大于3%", "除了银行，别的一概不要"])
+def test_two_negations_are_asked_about(q):
+    got, codes = understand(q)
+    assert got is None and "complex_negation" in codes
+
+
+@pytest.mark.parametrize("sep", ["，", "，另", "、", "。"])
+def test_in_addition_is_not_read_as_except(sep):
+    assert understand(f"股息率大于3%{sep}外加市盈率低于15倍")[0] == understand("股息率大于3%，市盈率低于15倍")[0]
+    assert understand(f"银行股{sep}外加市盈率低于15倍")[0]["industries"] == ["银行"]
+
+
+@pytest.mark.parametrize("digits", ["两位数", "个位数", "三位数", "2位数"])
+@pytest.mark.parametrize("cond", ["营收增长超过{}", "市盈率在{}", "股息率低于{}", "近一年涨幅超过{}"])
+def test_a_count_of_digits_is_not_a_number(cond, digits):
+    assert understand(cond.format(digits))[0] is None
+
+
+@pytest.mark.parametrize(("word", "sign"), [("涨了", 1), ("增长了", 1), ("增加", 1), ("正增长", 1), ("跌了", -1), ("下降", -1), ("负增长", -1), ("下滑了", -1)])
+@pytest.mark.parametrize(("name", "metric"), [("营收", "rev_yoy"), ("净利润", "np_yoy")])
+def test_growth_words_carry_their_direction(name, metric, word, sign):
+    for yoy in ("", "同比"):
+        assert understand(f"{name}{yoy}{word}20%以上")[0]["conditions"] == [(metric, ">=" if sign > 0 else "<=", str(20.0 * sign), "absolute")]
+        assert understand(f"{name}{yoy}{word}不超过20%")[0]["conditions"] == [(metric, "<=" if sign > 0 else ">=", str(20.0 * sign), "absolute")]
+    assert understand(f"{name}同比是{word.rstrip('了')}的")[0]["conditions"] == [(metric, ">" if sign > 0 else "<", "0.0", "absolute")]
+    assert understand(f"{name}同比{word}20%")[0] is None                      # 没说以上还是以下
+    assert understand(f"毛利率{word}3个点以上")[0] is None                     # 说的是变化，不是数值
+
+
+@pytest.mark.parametrize("q", ["营收下降为负", "近一年跌幅为正", "净利润降幅为负", "营收翻一倍以内", "净利润翻倍左右", "一年内翻倍的股票", "净利润翻两番"])
+def test_wording_that_can_be_read_both_ways_stops(q):
+    assert understand(q)[0] is None
+
+
+@pytest.mark.parametrize(("ask", "want"), [
+    ("近三个月波动率低于{}%", "vol_60d"), ("近一个季度波动率低于{}%", "vol_60d"), ("近半年最大回撤低于{}%", "mdd_120d"), ("近六个月回撤低于{}%", "mdd_120d"),
+    ("近一个月日均成交额低于{}亿", "amt_20d"), ("近一个月波动率低于{}%", None), ("近半年波动率低于{}%", None), ("近一年最大回撤低于{}%", None),
+    ("近三个月最大回撤低于{}%", None), ("近三个月日均成交额低于{}亿", None), ("近一个月成交额低于{}亿", None), ("近半年涨幅低于{}%", None),
+])
+def test_calendar_months_convert_only_to_the_window_we_have(ask, want):
+    got = understand(ask.format(20))[0]
+    assert (got and [c[0] for c in got["conditions"]]) == (want and [want])
+
+
+def test_a_second_bound_reuses_the_period_only_right_after_it():
+    for q in ("近一年是涨的，不过涨幅不超过30%", "近一年上涨，但涨幅不超过30%"):
+        assert understand(q)[0]["conditions"] == [("ret_250d", "<=", "30.0", "absolute"), ("ret_250d", ">", "0.0", "absolute")], q
+    for q in ("近一年上涨的银行股，涨幅不超过30%", "近一年上涨，股息率大于3%，涨幅不超过30%", "营收增长，但涨幅不超过30%", "近一年上涨，跌幅不超过30%"):
+        assert understand(q)[0] is None, q
+
+
+@pytest.mark.parametrize("q", ["市盈率低于15倍的银行股", "不要白酒，股息率高于3%", "ROE大于12%，市净率低于2倍"])
+def test_spaces_between_single_characters_change_nothing(q):
+    spaced = re.sub(r"(?<=[\u4e00-\u9fff，])(?=[\u4e00-\u9fff，])", " ", q)
+    assert spaced != q and understand(spaced)[0] == understand(q)[0]
+
+
+def test_unread_words_are_located_even_when_spaces_were_dropped():
+    q = "  市 盈 率 低于15倍， 看 缘 分"
+    seg = next(s for s in parse(q, INDUSTRIES) if s.spot)
+    assert rewrite(q, seg) == "  市 盈 率 低于15倍， "
+
+
+@pytest.mark.parametrize("q", ["有息负债率低于30%", "即使市盈率低于100倍", "市盈率低于20倍的一半", "家用电气行业，市盈率低于20倍", "低空经济概念，市盈率低于20倍",
+                               "急跌的股票，市盈率低于20倍", "成交价低于20元，市盈率低于15倍", "速动比率大于1"])
+def test_removal_is_not_offered_when_it_would_change_the_request(q):
+    segs = [s for s in parse(q, INDUSTRIES) if s.kind == "unsupported"]
+    assert segs and not any(s.spot and not s.suggest for s in segs), [(s.text, s.spot) for s in segs]
+
+
+@pytest.mark.parametrize("q", ["现金流差的公司", "净利润环比增长20%以上", "高估值的股票", "增长慢的公司"])
+def test_the_opposite_is_never_offered_as_a_correction(q):
+    assert not any(s.suggest for s in parse(q, INDUSTRIES))
+
+
+def test_several_periods_can_share_one_requirement():
+    up20, up60, up250 = ("ret_20d", ">", "0.0", "absolute"), ("ret_60d", ">", "0.0", "absolute"), ("ret_250d", ">", "0.0", "absolute")
+    for q, want in (("近一个月和近三个月都上涨", [up20, up60]), ("近一个月、近三个月、近一年涨幅都为正", [up20, up250, up60])):
+        assert understand(q)[0]["conditions"] == want, q
+    assert understand("近20日和近60日涨幅分别大于5%和10%")[0]["conditions"] == [("ret_20d", ">", "5.0", "absolute"), ("ret_60d", ">", "10.0", "absolute")]
+    for q in ("近一周和近一个月都上涨", "近一个月和近半年涨幅都大于10%", "近一年和近三个月波动率都低于30%"):      # 有一个期间做不到，就都不执行
+        got, codes = understand(q)
+        assert got is None and "unsupported_window" in codes, q
+    assert understand("近一年都在涨")[0] is None and understand("近一年都是涨的")[0] is None          # 一直在涨不等于整段涨了
+
+
+@pytest.mark.parametrize("name", ["市盈率", "市净率", "市销率", "市现率"])
+def test_the_word_listed_is_not_carved_out_of_a_ratio(name):
+    assert understand(f"股息率3%以上{name}2倍以下")[0] == understand(f"股息率3%以上，{name}2倍以下")[0] == understand(f"股息率3%以上，再加上{name}2倍以下")[0]
+
+
+def test_growth_said_with_small_words_still_means_growth():
+    grew = {"还在", "仍然", "正在", "有所", "实现", "保持", "也在", "却在"}
+    for word in grew:
+        assert understand(f"营收{word}增长")[0]["conditions"] == [("rev_yoy", ">", "0.0", "absolute")], word
+        assert understand(f"净利润{word}下降")[0]["conditions"] == [("np_yoy", "<", "0.0", "absolute")], word
+    both = [("np_yoy", ">", "0.0", "absolute"), ("rev_yoy", ">", "0.0", "absolute")]
+    for q in ("营收和净利润都在增长", "营收、净利润都还在涨", "净利润和营收都有增长"):
+        assert understand(q)[0]["conditions"] == both, q
+    assert understand("营收和净利润都没有下降")[0]["conditions"] == [("np_yoy", ">=", "0.0", "absolute"), ("rev_yoy", ">=", "0.0", "absolute")]
+    assert understand("净利润没有增长")[0]["conditions"] == [("np_yoy", "<=", "0.0", "absolute")]
+    # 说的是好几期，或者后面还有没认出来的话：不能只当成“增长”执行
+    for q in ("营收一直在增长", "营收持续增长", "营收连续增长", "营收稳步增长", "净利润没有增长空间", "净利润没有增长到20%", "净利润没有下降超过10%", "营收没有上涨过"):
+        assert understand(q)[0] is None, q
+
+
+def test_compared_with_last_year_is_year_over_year_growth_for_revenue_and_profit_only():
+    for q in ("净利润比去年同期增长20%以上", "净利润比去年增长20%以上", "净利润较上年同期上涨20%以上", "净利润和去年同期相比增加20%以上", "净利润比去年高20%以上"):
+        assert understand(q)[0]["conditions"] == [("np_yoy", ">=", "20.0", "absolute")], q
+    assert understand("营收和净利润都比去年低")[0]["conditions"] == [("np_yoy", "<", "0.0", "absolute"), ("rev_yoy", "<", "0.0", "absolute")]
+    for q in ("毛利率比去年高", "ROE比去年高", "股息率比去年高", "去年净利润增长20%以上", "净利润比去年四季度增长", "净利润比去年全年高", "净利润和去年持平"):
+        assert understand(q)[0] is None, q
+
+
+def test_lower_than_a_number_or_median_is_a_comparison():
+    assert understand("市盈率比行业中位数低")[0]["conditions"] == [("pe_ttm", "<", "1.0", "industry_median")]
+    assert understand("ROE比15%还高")[0]["conditions"] == [("roe_ann", ">", "15.0", "absolute")]
+    assert understand("市盈率比10倍高，比20倍低")[0]["conditions"] == [("pe_ttm", "<", "20.0", "absolute"), ("pe_ttm", ">", "10.0", "absolute")]
+    for q in ("市盈率比行业中位数低一点", "市盈率比行业中位数低很多", "市盈率比行业中位数低一半", "市盈率比行业中位数低20%", "市盈率比同行低", "毛利率比净利率高", "近一年涨幅比沪深300高"):
+        assert understand(q)[0] is None, q
+
+
+def test_do_not_recommend_and_cannot_buy_mean_exclude():
+    for q in ("别给我推荐银行股，股息率大于3%", "别再推荐银行了，股息率大于3%", "公司不让买银行股，股息率大于3%", "我不能买银行，股息率大于3%"):
+        got = understand(q)[0]
+        assert got and got["excluded"] == ["银行"] and got["industries"] == [], q
+    for q in ("我没有权限买北交所，股息率大于3%", "没开北交所权限，股息率大于3%"):
+        assert understand(q)[0]["bj"] is True, q
+    for q in ("什么股票不能买", "哪些银行股不能买", "银行股能不能买", "别推荐高股息的", "别推荐我买银行", "推荐我买哪只"):
+        assert understand(q)[0] is None, q
