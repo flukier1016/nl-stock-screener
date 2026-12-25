@@ -56,12 +56,13 @@ def check(ds: Dataset, s: Strategy) -> list[dict]:
             by_metric.setdefault(c.metric, []).append(c)
     for metric, cs in by_metric.items():
         lo, hi, lo_inc, hi_inc = -math.inf, math.inf, False, False
+        cap = cs[0]                                          # 给出上限的那一条，提示里要引用它
         for c in cs:
             a, b, ai, bi = _interval(c)
             if a > lo or (a == lo and not ai):
                 lo, lo_inc = a, ai
             if b < hi or (b == hi and not bi):
-                hi, hi_inc = b, bi
+                hi, hi_inc, cap = b, bi, c
         if len(cs) > 1 and (lo > hi or (lo == hi and not (lo_inc and hi_inc))):
             out.append({
                 "severity": "conflict", "condition_ids": [c.id for c in cs],
@@ -70,10 +71,11 @@ def check(ds: Dataset, s: Strategy) -> list[dict]:
                            + "），结果必然是 0 只。",
             })
 
-        if metric == "listed_days" and hi < s.universe.min_listed_days:
+        floor = s.universe.min_listed_days
+        if metric == "listed_days" and (hi < floor or (hi == floor and not hi_inc)):
             out.append({
-                "severity": "conflict", "condition_ids": [c.id for c in cs],
-                "message": f"“{describe(metric, cs[0].op, cs[0].value)}”和股票池里的“上市满 {s.universe.min_listed_days} 天”"
+                "severity": "conflict", "condition_ids": [cap.id],
+                "message": f"“{describe(metric, cap.op, cap.value)}”和股票池里的“上市满 {floor} 天”"
                            "不可能同时满足，请把上市时间限制改成 0 天。",
             })
 
@@ -108,7 +110,7 @@ def check(ds: Dataset, s: Strategy) -> list[dict]:
     passed = _all_pass(evals, list(evals), idx) & ~idx.isin(unknown)      # 和结果页的“入选”同一口径
     for metric, means in NEGATIVE_MEANS.items():
         capped = [c for c in s.conditions if c.metric == metric and c.op in ("<", "<=")]
-        if not capped:
+        if not capped or any(float(c.value) <= 0 for c in capped):       # “市盈率 < 0”要的就是亏损公司
             continue
         n = int((passed & (ds.frame.loc[idx, metric] < 0)).sum())
         if n:

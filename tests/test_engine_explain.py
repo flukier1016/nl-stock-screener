@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from mingshai import conflicts, engine, explain, monitors
+from mingshai.compile import describe
 from mingshai.dsl import Condition, Strategy, UniverseSpec
 from mingshai.registry import METRICS, MIN_PEERS
 from mingshai.store import Dataset, load_demo
@@ -145,6 +146,16 @@ def test_threshold_itself_follows_the_written_operator(op, value, expected):
     assert list(categories(ds, plan(("pe_ttm", op, value))).values()) == expected
 
 
+def test_float_noise_does_not_decide_the_boundary():
+    """8.79 − 7.79 在浮点里是 0.9999999999999991；页面显示 1，就要按 1 比较。"""
+    ds = tiny({"roe_delta": 8.79 - 7.79}, {"rev_yoy": (11 / 10 - 1) * 100})
+    assert categories(ds, plan(("roe_delta", ">=", 1)))["600000"] == "passed"
+    strict = plan(("rev_yoy", ">", 10))
+    assert categories(ds, strict)["600001"] == "near_miss"
+    card = explain.evidence(ds, engine.run(ds, strict), strict, "600001.SH")
+    assert card["items"][0]["gap_text"] == "正好等于门槛，而条件要求大于"
+
+
 def test_card_never_shows_a_number_that_contradicts_its_own_verdict():
     ds = tiny({"pe_ttm": 14.996}, {"pe_ttm": 15.0}, {"pe_ttm": 15.004}, {"pe_ttm": 40.0})
     s = plan(("pe_ttm", "<", 15))
@@ -258,6 +269,32 @@ def test_listing_age_cap_below_pool_floor_is_a_conflict():
     ds = tiny({"listed_days": 400.0})
     assert [h["severity"] for h in conflicts.check(ds, plan(("listed_days", "<", 730), min_listed_days=1095))] == ["conflict"]
     assert not conflicts.check(ds, plan(("listed_days", "<", 730), min_listed_days=365))
+
+
+def test_listing_age_conflict_covers_the_exact_boundary_and_names_the_right_condition():
+    ds = tiny({"listed_days": 400.0})
+    for conds in ([("listed_days", "<", 365)], [("listed_days", ">", 100), ("listed_days", "<", 200)], [("listed_days", "<", 200), ("listed_days", ">", 100)]):
+        s = plan(*conds, min_listed_days=365)
+        hits = conflicts.check(ds, s)
+        cap = next(c for c in s.conditions if c.op == "<")
+        assert [h["severity"] for h in hits] == ["conflict"] and f"“{describe(cap.metric, cap.op, cap.value)}”" in hits[0]["message"]
+        assert engine.run(ds, s)["counts"]["passed"] == 0
+    assert not conflicts.check(ds, plan(("listed_days", "<=", 365), min_listed_days=365))      # 正好满 365 天的能入选
+
+
+def test_no_loss_maker_hint_when_losses_are_what_was_asked_for():
+    ds = tiny(*({"pe_ttm": v} for v in (-20.0, -3.0, 8.0)))
+    for conds in ([("pe_ttm", "<", 0)], [("pe_ttm", "<", 15), ("pe_ttm", "<=", -1)]):
+        assert not [h for h in conflicts.check(ds, plan(*conds)) if h["severity"] == "negative"], conds
+
+
+def test_delisting_stock_is_not_described_as_st():
+    ds = tiny({"name": "样本退", "is_st": True}, {"name": "*ST样本", "is_st": True})
+    s = plan(("pe_ttm", "<", 15), exclude_st=False)
+    said = [" ".join(explain.evidence(ds, engine.run(ds, s), s, c)["uncertain"]) for c in ds.frame.index]
+    assert "退市整理期" in said[0] and "ST" not in said[0] and "名称带 ST" in said[1]
+    why = [[t for state, t in engine.universe_checks(ds, plan(("pe_ttm", "<", 15)), c) if state == "fail"] for c in ds.frame.index]
+    assert why == [["已进入退市整理期，默认剔除"], ["带 ST 标记，默认剔除"]]
 
 
 # ── 监控：移出原因说具体 ─────────────────────────────────────────────

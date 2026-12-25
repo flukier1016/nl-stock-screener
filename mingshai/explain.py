@@ -16,7 +16,7 @@ import pandas as pd
 
 from .compile import OP_TEXT, describe
 from .dsl import Condition, Strategy
-from .engine import universe_checks
+from .engine import delisting, universe_checks
 from .registry import (
     CONCEPTS_BY_ID,
     METRICS_BY_ID,
@@ -162,7 +162,8 @@ def evidence(ds: Dataset, result: dict, s: Strategy, code: str) -> dict:
         if m.caveat and st != "missing":
             uncertain.append(f"{m.name}：{m.caveat}")
     if not pd.isna(r.get("is_st")) and bool(r.get("is_st")):
-        uncertain.append("该公司名称带 ST，存在退市风险警示。")
+        uncertain.append("该公司简称带“退”，已进入退市整理期，期满后终止上市。" if delisting(r.get("name"))
+                         else "该公司名称带 ST，存在退市风险警示。")
     halted = ds.halted_since(code)
     if halted:
         uncertain.append(f"最近一个有成交的交易日是 {halted}，早于全市场最新的 {ds.last_trading_day}，可能在停牌；涨跌幅、波动率、成交额都只算到那一天。")

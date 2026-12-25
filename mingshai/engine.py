@@ -25,6 +25,7 @@ from .store import Dataset
 _CMP = {"<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt}
 POSITIVE_ONLY = {"pe_ttm", "pb_mrq", "ps_ttm", "pcf_ttm"}   # 估值类的中位数只统计正值
 SWEEP_POINTS = 21
+DIGITS = 6      # 页面最多显示 6 位小数，比较也按 6 位：8.79 − 7.79 在浮点里比 1 小一点点，不能因此判成“不到 1”
 
 
 @dataclass
@@ -75,7 +76,7 @@ def universe_partition(ds: Dataset, s: Strategy) -> tuple[pd.Index, list[dict], 
     if s.universe.exclude_st:
         unknown("is_st", "ST 状态缺失，无法判断是否需要剔除")
         mask &= ~f["is_st"].fillna(False).astype(bool)
-        steps.append({"step": "剔除 ST / *ST", "count": int(mask.sum())})
+        steps.append({"step": "剔除 ST、*ST 和退市整理期", "count": int(mask.sum())})
     if s.universe.min_listed_days > 0:
         unknown("listed_days", "上市日期缺失，无法判断上市年限")
         mask &= (f["listed_days"] >= s.universe.min_listed_days) | f["listed_days"].isna()
@@ -85,6 +86,11 @@ def universe_partition(ds: Dataset, s: Strategy) -> tuple[pd.Index, list[dict], 
         mask &= f["exchange"] != "BJ"
         steps.append({"step": "剔除北交所", "count": int(mask.sum())})
     return f.index[mask], steps, {c: why for c, why in reasons.items() if mask.at[c]}
+
+
+def delisting(name) -> bool:
+    """风险标记有两种：带 ST 的，和已经进入退市整理期的（“某某退”）。两种说法不能混。"""
+    return "退" in str(name or "") and "ST" not in str(name).upper()
 
 
 def universe_checks(ds: Dataset, s: Strategy, code: str) -> list[tuple[str, str]]:
@@ -109,7 +115,8 @@ def universe_checks(ds: Dataset, s: Strategy, code: str) -> list[tuple[str, str]
     if spec.exclude_st:
         st = r.get("is_st")
         out.append(("missing", "ST 状态缺失，无法判断是否需要剔除") if pd.isna(st)
-                   else ("fail", "带 ST 标记，默认剔除") if bool(st) else ("pass", "不带 ST 标记"))
+                   else ("fail", "已进入退市整理期，默认剔除" if delisting(r.get("name")) else "带 ST 标记，默认剔除") if bool(st)
+                   else ("pass", "不带 ST 标记"))
     if spec.min_listed_days > 0:
         days = r.get("listed_days")
         out.append(("missing", "上市日期缺失，无法判断上市年限") if pd.isna(days)
@@ -146,20 +153,20 @@ def _relative_basis(ds: Dataset, c: Condition, idx: pd.Index) -> tuple[pd.Series
 
 
 def evaluate(ds: Dataset, c: Condition, idx: pd.Index) -> CondEval:
-    v = ds.frame.loc[idx, c.metric].astype(float)
+    v = ds.frame.loc[idx, c.metric].astype(float).round(DIGITS)
     hi = None
     basis_value = pd.Series(np.nan, index=idx)
     peers = pd.Series(np.nan, index=idx)
     reason = pd.Series("", index=idx, dtype=object)
     if c.basis == "absolute":
         if c.op == "between":
-            thr = pd.Series(float(c.value[0]), index=idx)
-            hi = pd.Series(float(c.value[1]), index=idx)
+            thr = pd.Series(round(float(c.value[0]), DIGITS), index=idx)
+            hi = pd.Series(round(float(c.value[1]), DIGITS), index=idx)
         else:
-            thr = pd.Series(float(c.value), index=idx)
+            thr = pd.Series(round(float(c.value), DIGITS), index=idx)
     else:
         basis_value, peers = _relative_basis(ds, c, idx)
-        thr = basis_value * float(c.value)
+        thr = (basis_value * float(c.value)).round(DIGITS)
     missing = v.isna() | thr.isna()
     reason[v.isna()] = "该指标数据缺失"
     reason[v.notna() & thr.isna()] = f"可比公司不足 {MIN_PEERS} 家，无法计算中位数"
@@ -309,4 +316,4 @@ def _f(x) -> float | None:
         x = float(x)
     except (TypeError, ValueError):
         return None
-    return None if np.isnan(x) else round(x, 6)       # 页面靠这几位小数区分“14.99996”和“15”
+    return None if np.isnan(x) else round(x, DIGITS)  # 页面靠这几位小数区分“14.99996”和“15”
