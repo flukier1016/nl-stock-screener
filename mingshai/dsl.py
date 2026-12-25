@@ -88,6 +88,7 @@ class Segment(BaseModel):
     industry_codes: list[str] = Field(default_factory=list)   # 行业指数 thscode（对上行业表后）
     reason: str = ""
     unread: bool = False                 # 未支持片段里，哪些是“没认出来的字”，哪些是“认出来了但做不到”（False）
+    suggest: str = ""                    # 只差一个字的写法，整段改好后的样子；只用来问用户，不自动替换
     by: Literal["rules", "llm"] = "rules"
 
 

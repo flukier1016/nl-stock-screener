@@ -28,7 +28,7 @@ _RULES: list[tuple[str, str, str]] = [
      "这句话包含“或”的逻辑。本版本只执行同时满足的条件，请拆成两次筛选，或改写后重新解析。"),
     ("complex_negation",
      r"不是不|并非不|不要不|不能不|(?:不(?:用|必|需要?|要|想|打算|能|会|应该?)?|无需|无须|没必要|没有?|别|勿)(?:再|去)?(?:排除|剔除|去掉|去除|过滤|踢掉|删掉|避开|回避)|"
-     rf"除了?[^,。;]{{1,16}}?(?:以外|之外|外)?\s*[,]?\s*{_REST}{_DROP}|(?:以外|之外|除外)\s*[,]?\s*{_REST}{_DROP}",
+     rf"除了?[^,。;]{{1,16}}?(?:以外|之外|外)?\s*[,]?\s*(?:别的|其他|其它|其余)?的?(?:都|全都?)不(?:要|用|想)?(?:给我)?(?:看|选|买|碰|推荐)|除了?[^,。;]{{1,16}}?(?:以外|之外|外)?\s*[,]?\s*{_REST}{_DROP}|(?:以外|之外|除外)\s*[,]?\s*{_REST}{_DROP}",
      "这句话的否定范围需要确认，请明确写出要保留或剔除的行业、指标。"),
     ("dividend_history_unavailable",
      r"(?:分红|派息|股息率?)(?:很|比较|较|要|也|又|都|一直|持续|长期|得|不错|多|高|好|大方|而且|并且|而|且|、|\s)*(?:稳定|连续|稳健|持续)|(?:稳定|持续|长期|坚持|连年|历年)(?:的)?(?:分红|派息)|"
@@ -60,7 +60,9 @@ _WINDOWS = "目前支持：涨跌幅 20、60、250 个交易日，波动率 60 �
 def scan(text: str) -> list[tuple[str, int, int, str]]:
     """在归一化后的原文里找出不支持的逻辑：(代码, 起, 止, 说明)，按位置排序。"""
     u = lx.fold(text)
-    hits = [(code, m.start(), m.end(), msg) for code, rx, msg in _COMPILED if (m := rx.search(u))]
+    calm = [m.span() for m in lx.NO_RANKING.finditer(u)]         # “顺序无所谓”提到了顺序，但不是要排名
+    hits = [(code, m.start(), m.end(), msg) for code, rx, msg in _COMPILED
+            if (m := next((m for m in rx.finditer(u) if not any(a <= m.start() < b for a, b in calm)), None))]
     for m in lx.windows(u):
         # A window immediately attached to a metric has a precise meaning; a
         # different window must not silently become the supported one.

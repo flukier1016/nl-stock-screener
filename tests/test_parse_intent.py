@@ -194,3 +194,30 @@ def test_industry_segment_from_an_outdated_page_is_not_silently_dropped():
     old = Segment.model_validate({"text": "银行股", "kind": "industry", "industry": "银行", "industry_code": "881155.TI"})
     strategy, _, _ = compile_strategy("银行股", [old])
     assert any("刷新页面" in i["message"] for i in check_strategy(strategy))
+
+
+def test_one_character_off_is_asked_about_not_corrected():
+    table = {"电网设备": "1", "光伏设备": "2", "银行": "3"}
+    for q, name, fixed in (("光付设备行业，市盈率低于20倍", "光伏设备", "光伏设备行业"), ("股系率高于3%的银行股", "股息率", "股息率高于3%")):
+        segs = parse(q, table)
+        seg = next(s for s in segs if s.unread)
+        assert f"是不是想写“{name}”" in seg.reason and seg.suggest == fixed
+        strategy, _, _ = compile_strategy(q, segs)
+        assert check_strategy(strategy), "只差一个字也要先问，不能自己改了就跑"
+    # 有两个都只差一个字时不挑
+    assert not any(s.suggest for s in parse("化学制要行业，市盈率低于20倍", {"化学制药": "1", "化学制品": "2"}))
+
+
+def test_last_word_wins_only_for_the_same_metric():
+    segs = parse("市盈率30倍以内吧，算了还是25倍以内", INDUSTRIES)
+    assert [(s.metric, s.op, s.value) for s in segs] == [("pe_ttm", "<=", 25.0)] and "最后说的" in segs[0].reason
+    for q in ("市盈率低于30倍，算了，还是股息率3%以上", "市盈率低于30倍，算了，3%以上的股息率", "市盈率低于30倍，算了还是25%以内", "市盈率低于30倍，算了"):
+        assert understand(q)[0] is None, q
+
+
+def test_saying_no_ranking_needed_is_not_a_ranking_request():
+    want = understand("股息率高于4%")[0]
+    for q in ("股息率高于4%，顺序无所谓", "不用排名，股息率高于4%", "股息率高于4%，不需要给我排序", "榜单什么的不需要，股息率高于4%"):
+        assert understand(q)[0] == want, q
+    for q in ("股息率高于4%，不要排名靠后的", "顺序无所谓，股息率高于4%的取前十只", "股息率高于4%，排名靠前"):
+        assert understand(q)[0] is None, q

@@ -197,10 +197,15 @@ function handleErr(e) {
   toast(e.message || "出错了");
 }
 
-/* 从原话里去掉没认出来的几个字；对不上原文，或者去掉就什么都不剩时返回空 */
+/* 没认出来的几个字在原话的哪里；全角换半角后长度变了就不猜 */
+function locate(q, piece) {
+  const plain = q.normalize("NFKC").toLowerCase();
+  return piece && plain.length === q.length ? plain.indexOf(piece) : -1;
+}
+const swapText = (q, piece, next) => { const at = locate(q, piece); return at < 0 || !next ? "" : q.slice(0, at) + next + q.slice(at + piece.length); };
+/* 去掉这几个字；对不上原文，或者去掉就什么都不剩时返回空 */
 function withoutText(q, piece) {
-  const plain = q.normalize("NFKC").toLowerCase(); const at = plain.length === q.length ? plain.indexOf(piece) : -1;
-  if (at < 0) return "";
+  const at = locate(q, piece); if (at < 0) return "";
   return (q.slice(0, at) + q.slice(at + piece.length)).replace(/([，。、；,;]\s*)(?:的?\s*[，。、；,;]\s*)+/g, "$1").replace(/^[\s，。、；,;]+|[\s，。、；,;]+$/g, "");
 }
 
@@ -243,11 +248,17 @@ function segLabel(s) {
   return "未识别：" + (s.reason || "");
 }
 
+/* 没认出来的字给两条出路：像是写错字就改字，只是背景说明就去掉 */
+function unreadFix(s, i) {
+  const swap = swapText(S.query, s.text, s.suggest), drop = withoutText(S.query, s.text);
+  return swap || drop ? `<div class="seg-fix">${swap ? `<button class="btn tiny" data-act="swap" data-i="${i}">改成“${esc(s.suggest)}”再解析</button> ` : ""}${drop ? `<button class="btn tiny" data-act="drop" data-i="${i}">${icon("x", "sm")}这几个字只是说明，去掉再解析</button>` : ""}</div>` : "";
+}
+
 function segCard(s, i) {
   const by = s.by === "llm" ? `<span class="badge ai">AI</span>` : `<span class="badge rule">规则</span>`;
   const skip = S.choices[i] === SKIP;
   if (s.kind === "refused") return "";
-  if (s.kind === "unsupported") return `<div class="seg"><div class="seg-head"><span class="quote">${esc(s.text)}</span><span class="arrow">${icon("arrow", "sm")}</span><span class="badge miss">需要改写</span>${by}</div><div class="small">${esc(s.reason)}</div>${s.unread && withoutText(S.query, s.text) ? `<div class="seg-fix"><button class="btn tiny" data-act="drop" data-i="${i}">${icon("x", "sm")}这几个字只是说明，去掉再解析</button></div>` : ""}</div>`;
+  if (s.kind === "unsupported") return `<div class="seg"><div class="seg-head"><span class="quote">${esc(s.text)}</span><span class="arrow">${icon("arrow", "sm")}</span><span class="badge miss">需要改写</span>${by}</div><div class="small">${esc(s.reason)}</div>${s.unread ? unreadFix(s, i) : ""}</div>`;
   const head = `<div class="seg-head"><span class="quote">${esc(s.text)}</span><span class="arrow">${icon("arrow", "sm")}</span><b>${esc(segLabel(s))}</b>${by}<span style="flex:1"></span><label class="small muted"><input type="checkbox" data-act="skip" data-i="${i}" ${skip ? "checked" : ""}> 不用</label></div>`;
   if (s.kind !== "concept") return `<div class="seg ${skip ? "skip" : ""}">${head}${s.reason ? `<div class="small muted">${esc(s.reason)}</div>` : ""}</div>`;
   const c = concept(s.concept_id); const chosen = S.choices[i] && S.choices[i] !== SKIP ? S.choices[i] : s.option_id;
@@ -624,6 +635,7 @@ document.addEventListener("click", async (ev) => {
   else if (a === "screen") doScreen();
   else if (a === "add") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), metric: "pe_ttm", op: "<=", value: 30, basis: "absolute", label: "我加的条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
   else if (a === "fix") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), ...S.check.conflicts[Number(t.dataset.k)].fix, basis: "absolute", label: "补充条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
+  else if (a === "swap") { const q = swapText(S.query, S.segments[i].text, S.segments[i].suggest); $("#q").value = q; doParse(q); }
   else if (a === "drop") { const q = withoutText(S.query, S.segments[i].text); $("#q").value = q; doParse(q); }
   else if (a === "del") { S.strategy.conditions.splice(i, 1); renderConditions(); runCheck(); markStale(); }
   else if (a === "u-ind-del") { S.strategy.universe.industries = S.strategy.universe.industries.filter((c) => c !== t.dataset.code); renderConditions(); runCheck(); markStale(); }

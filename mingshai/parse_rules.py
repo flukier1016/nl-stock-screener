@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 
 from . import industries as ind
@@ -60,6 +60,7 @@ class _Pred:
     times: float = 1.0
     kind: str = "num"                         # num / range / sign / doubled / basis
     issue: str = ""
+    grew: bool = False                        # 数字前写了“涨了、增长了”，只能接在增速和涨幅后面
 
     @property
     def side(self) -> str:
@@ -113,7 +114,7 @@ class _Parser:
 
     def add(self, a: int, b: int, kind: str, **kw) -> None:
         """认领一段原文并记录它的意思。同一段文字可以产生多条（“营收和净利润增速都超过 20%”）。"""
-        text = self.t[a:b].strip(" ,,、。;")
+        text = self.t[a:b].strip(" ,、。;")
         if self.u[a:b] != self.t[a:b] and kind == "explicit":
             kw["reason"] = "；".join(x for x in (kw.get("reason"), f"按“{self.u[a:b].strip()}”理解") if x)
         self.claim(a, b)
@@ -137,6 +138,8 @@ class _Parser:
 
     # ── 1. 不支持的逻辑、合规 ─────────────────────────────────────────────
     def blocked(self) -> None:
+        for m in lx.NO_RANKING.finditer(self.u):
+            self.claim(*m.span())
         for code, a, b, message in scan(self.t):
             if not self.free(a, b):
                 continue
@@ -187,6 +190,10 @@ class _Parser:
         for run in runs:
             a, b = run[0][0], run[-1][1]
             kinds = {k for _, _, k, _ in run}
+            if kinds == {"industry"} and (m := lx.COUNTED.match(self.u, b)) and (m["n"] == "几" or lx.cn_number(m["n"]) == len(run)):
+                b = m.end()
+            if kinds == {"industry"} and (m := lx.ALL_WANTED.match(self.u, b)):
+                b = m.end()
             before, after = self.negation_before(a), lx.NEG_AFTER.match(self.u, b)
             verb = before["verb"] if before else ""
             comma = prev is not None and _COMMA.fullmatch(self.u, prev[0], a) is not None
@@ -213,7 +220,7 @@ class _Parser:
         u, hits = self.u, []
         for m in ind.pattern(self.table).finditer(u):
             a, b = m.span()
-            tail = re.compile(r"(?:行业|板块|产业|类)?(?:里的?|中的?)?(?:的)?(?:个?股(?![息价东权份本市])票?|公司|企业)?").match(u, b)
+            tail = re.compile(r"(?:行业|板块|产业|类)?(?:里的?|中的?)?(?:的)?(?:个?[股鼓谷骨](?![息价东权份本市])票?|公司|企业)?").match(u, b)
             hits.append((a, tail.end() if tail.group().strip("的里中") else b, "industry", m.group()))
         for flag, pat in lx.FLAGS:
             hits += [(m.start(), m.end(), flag, m.group()) for m in re.finditer(pat, u)]
@@ -325,8 +332,10 @@ class _Parser:
                 k = lx.LINK.match(u, m.end()).end()
                 if p := self.median(k):
                     return _Pred(i, p.b, op, basis=p.basis, times=p.times, kind="basis", issue=p.issue)
+                if grew := lx.GREW.match(u, k):
+                    k = grew.end()
                 n = lx.read_number(u, k)
-                return self._closed(i, op, n) if n else None
+                return replace(self._closed(i, op, n), grew=bool(grew)) if n else None
         if p := self.median(j):
             if s := self.suffix(p.b):
                 return _Pred(i, s[1], s[0], basis=p.basis, times=p.times, kind="basis", issue=p.issue)
@@ -379,6 +388,8 @@ class _Parser:
     def convert(self, metric: str, sign: int, p: _Pred) -> tuple[str, float | list[float], str, str] | str:
         """(比较符, 数值, 基准, 说明)；单位对不上或有歧义时返回原因。"""
         m = METRICS_BY_ID[metric]
+        if p.grew and (metric not in lx.GROWTH | lx.RETURNS or sign < 0):
+            return f"“{m.name}”后面写“涨了、增长了”说的是变化，不是数值本身，请写成“{m.name}高于……”，或者改用增速"
         op, note = p.op, "按“年化 ROE（中报 × 2）”理解" if metric == "roe_ann" else ""
         if p.kind == "basis":
             if sign < 0:
@@ -455,8 +466,12 @@ class _Parser:
                 floor = each
                 k += 1
                 continue
+            revised = ""
             if preds:
                 b = preds[-1].b
+                if len(preds) == 1 and (last := self._revised(ms[k], b)):
+                    revised = f"按最后说的“{self.t[last.a:last.b].strip()}”执行"
+                    preds, b = [last], last.b
                 if group[-1].bare in ("<=", ">=") and "没" in self.u[group[-1].a:group[-1].b]:
                     preds = [_Pred(a, b, issue="“没涨、没跌”后面又写了数字，请改写成“涨幅不超过……”")]
             elif lead := self._leading(floor, group[0].a):
@@ -471,7 +486,7 @@ class _Parser:
                 if p and (not preds or (preds[0].side != p.side and len(preds) == 1)):
                     preds, a = [p, *preds], lead.start()
             if preds and self.free(a, b):
-                self._add_numbers(group, preds, a, b)
+                self._add_numbers(group, preds, a, b, revised)
                 floor = b
             k += 1
 
@@ -524,7 +539,19 @@ class _Parser:
                 return _Pred(s, end, p.op, p.nums, p.basis, p.times, p.kind)
         return None
 
-    def _add_numbers(self, group: list[_Mention], preds: list[_Pred], a: int, b: int) -> None:
+    def _revised(self, mention: _Mention, end: int) -> _Pred | None:
+        """改口后的那段比较；可能改了不止一次，取最后一次。后面跟着别的指标时，那个数字不是改口。"""
+        last = None
+        while (m := lx.REVISED.match(self.u, end)) and self.free(end, m.end()) and (p := self.predicate(m.end())):
+            after = re.compile(r"\s*的?\s*").match(self.u, p.b).end()
+            if not p.nums or not self.free(p.a, p.b) or not self.fits(mention, p) or self.mention_at(after):
+                return None
+            last, end = p, p.b
+        return last
+
+    def _add_numbers(self, group: list[_Mention], preds: list[_Pred], a: int, b: int, revised: str = "") -> None:
+        if group[-1].metrics == (("listed_days", 1),) and preds[-1].op in _LOWER and (m := lx.OLD_FIRM.match(self.u, b)):
+            b = m.end()
         if span := self.negated(a, b):
             self.add(*span, "unsupported", reason=NEG_NUMBER)
             return
@@ -544,7 +571,7 @@ class _Parser:
         for mid, p, (op, value, basis, note) in out:
             n = preds.index(p)
             lo, hi = (a, cut[0] if len(preds) > 1 else b) if n == 0 else (cut[0], b)
-            self.add(lo, hi, "explicit", metric=mid, op=op, value=value, basis=basis, reason=note)
+            self.add(lo, hi, "explicit", metric=mid, op=op, value=value, basis=basis, reason="；".join(x for x in (note, revised) if x))
 
     # ── 4. 股票池、固定说法、模糊概念 ─────────────────────────────────────────
     def pools(self) -> None:
@@ -635,8 +662,18 @@ class _Parser:
             reason = reason or f"“{core}”没有认出来，不能确定整句的意思，请换个写法"
             lo = a
         shown = re.sub(r"^(?:的|有|是)+|(?:的|吧|呢)+$", "", self.t[lo:b].strip()) or self.t[lo:b].strip()
+        suggest = ""
+        if near := self._one_off(lx.fold(shown)):
+            suggest = shown[:near[0]] + near[1] + shown[near[0] + len(near[1]):]
+            reason = f"没有认出来，是不是想写“{near[1]}”？"
         self.unread.append((lo, b))
-        self.found.append((lo, Segment(text=shown[:60], kind="unsupported", reason=reason or lx.UNKNOWN, unread=True)))
+        self.found.append((lo, Segment(text=shown[:60], kind="unsupported", reason=reason or lx.UNKNOWN, unread=True, suggest=suggest if len(shown) <= 60 else "")))
+
+    def _one_off(self, text: str) -> tuple[int, str] | None:
+        """只差一个字的行业或指标名：(位置, 正确写法)。只拿来问用户，不自动改：“电力设备”和“电网设备”也只差一个字。"""
+        hits = {(w, s) for w in (*self.table, *lx.METRIC_WORDS) if len(w) >= 3 for s in range(len(text) - len(w) + 1)
+                if sum(x != y for x, y in zip(text[s:s + len(w)], w, strict=True)) == 1}
+        return next(((s, w) for w, s in hits), None) if len(hits) == 1 else None
 
     def mention_anywhere(self, text: str) -> bool:
         return any(rx.search(text) for rx, _, _ in lx.METRICS)
