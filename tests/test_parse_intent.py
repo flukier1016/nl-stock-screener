@@ -82,10 +82,34 @@ def test_every_listed_industry_is_excluded(q):
     assert understand(q + "，市盈率低于15倍")[0] == merged(["不要银行", "不要证券", "不要保险", "市盈率低于15倍"]), q
 
 
-@pytest.mark.parametrize("ask", ["有没有", "能不能", "是不是", "可不可以", "应不应该", "是否", "能否"])
-@pytest.mark.parametrize("cond", ["市盈率{}低于15倍", "股息率{}高于5%", "近一年涨幅{}超过20%", "毛利率{}达到50%"])
+ASKED_OF = ["市盈率{}低于15倍", "股息率{}高于5%", "近一年涨幅{}超过20%", "毛利率{}达到50%"]
+
+
+@pytest.mark.parametrize("ask", ["有没有", "能不能", "可不可以", "应不应该", "能否"])
+@pytest.mark.parametrize("cond", ASKED_OF)
 def test_a_question_never_flips_the_comparison(ask, cond):
     assert understand(cond.format(ask))[0] == understand(cond.format(""))[0], cond.format(ask)
+
+
+@pytest.mark.parametrize("ask", ["是不是", "是否"])
+@pytest.mark.parametrize("cond", ASKED_OF)
+def test_asking_whether_it_is_so_is_not_a_requirement(ask, cond):
+    """“市盈率是不是低于 15 倍”问的是现状。不能读反，也不能当成要求执行，要停下来问。"""
+    query = cond.format(ask)
+    reasons = [s.reason or "" for s in parse(query, INDUSTRIES)]
+    assert understand(query)[0] is None and any("提问" in r for r in reasons), (query, reasons)
+
+
+@pytest.mark.parametrize("q", ["是不是银行股", "请问是不是银行股", "是不是金融股", "是不是北交所",
+                               "是不是亏损股", "是不是ST", "是不是次新股", "是不是银行股，市盈率低于15倍"])
+def test_asking_whether_it_belongs_is_not_an_exclusion(q):
+    """“是不是银行股”里的“不是”不是剔除。问的是现状，要停下来问，不能读成不要银行。"""
+    reasons = [s.reason or "" for s in parse(q, INDUSTRIES)]
+    assert understand(q)[0] is None and any("提问" in r for r in reasons), (q, reasons)
+
+
+def test_plain_negation_still_excludes_after_whether_questions():
+    assert understand("不是银行股")[0] == understand("不要银行股")[0]
 
 
 @pytest.mark.parametrize("bare,cond", [("近一年上涨", ("ret_250d", ">", "0.0", "absolute")), ("近一年没涨", ("ret_250d", "<=", "0.0", "absolute")), ("近一个月下跌", ("ret_20d", "<", "0.0", "absolute")),
@@ -359,9 +383,11 @@ def test_a_count_of_digits_is_not_a_number(cond, digits):
 @pytest.mark.parametrize(("word", "sign"), [("涨了", 1), ("增长了", 1), ("增加", 1), ("正增长", 1), ("跌了", -1), ("下降", -1), ("负增长", -1), ("下滑了", -1)])
 @pytest.mark.parametrize(("name", "metric"), [("营收", "rev_yoy"), ("净利润", "np_yoy")])
 def test_growth_words_carry_their_direction(name, metric, word, sign):
+    # “涨了不超过 20%”是真的涨了，跌的不算；“增速不超过 20%”没有这层意思
+    done = {(metric, ">" if sign > 0 else "<", "0.0", "absolute")} if word.endswith("了") else set()
     for yoy in ("", "同比"):
         assert understand(f"{name}{yoy}{word}20%以上")[0]["conditions"] == [(metric, ">=" if sign > 0 else "<=", str(20.0 * sign), "absolute")]
-        assert understand(f"{name}{yoy}{word}不超过20%")[0]["conditions"] == [(metric, "<=" if sign > 0 else ">=", str(20.0 * sign), "absolute")]
+        assert set(understand(f"{name}{yoy}{word}不超过20%")[0]["conditions"]) == {(metric, "<=" if sign > 0 else ">=", str(20.0 * sign), "absolute"), *done}
     assert understand(f"{name}同比是{word.rstrip('了')}的")[0]["conditions"] == [(metric, ">" if sign > 0 else "<", "0.0", "absolute")]
     assert understand(f"{name}同比{word}20%")[0] is None                      # 没说以上还是以下
     assert understand(f"毛利率{word}3个点以上")[0] is None                     # 说的是变化，不是数值

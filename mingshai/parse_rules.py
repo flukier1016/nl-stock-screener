@@ -23,31 +23,33 @@ from math import inf
 
 from . import industries as ind
 from . import lexicon as lx
-from . import scope
+from . import scope, wording
 from .dsl import Segment
 from .guard import check_value
 from .intent import scan
 from .lexicon import normalize as normalize  # noqa: PLC0414 —— 大模型解析和测试都从这里取
 from .registry import ASK_FOR_PICKS, CONCEPTS, CONCEPTS_BY_ID, METRICS_BY_ID, REFUSE_PATTERNS
 
-_LIST_GAP = re.compile(r"\s*的?\s*(?:(?:、|/|&|和|与|及|以及|跟|还有|\s)\s*)+")
+_LIST_GAP = re.compile(r"\s*的?\s*(?>(?:、|/|&|和|与|及|以及|跟|还有|\s)\s*)+")
 _COMMA = re.compile(r"\s*,\s*")
-_NOUN = r"\s*的?\s*(?:公司|企业|个股|股票?|(?<!股)票|标的|那[种些类]|这[种些类])*"
+_NOUN = r"\s*的?\s*(?>公司|企业|个股|股票?|(?<!股)票|标的|那[种些类]|这[种些类])*"
+_DROPS_HERE = re.compile(rf"(?:{lx._NEG_VERB})[^,;。!?]*$")                        # 同一小句里前面说过“剔除、不要”
 _NEXT_ITEM = re.compile(_NOUN + r"\s*[,;]\s*(?:以及|还有|包括|和|与|及|跟)*\s*")
 _GARBLED = re.compile(r"[\s,;的]*[以及还有和与跟再加并股了除][以及还有和与跟再加并股了除\s,;的]*")      # “剔除银行，还还有保险”：连接词打乱了
 _AFTER_STOP = re.compile(_NOUN + r"\s*。\s*(?:以及|还有|包括|和|与|及|跟)?\s*")
 _CLAUSE_STOP = re.compile(r"[,;。!?()\[\]]|$")
-_LIST_TAIL = re.compile(r"(?:\s*(?:等等?|这些|这类|这种|那些|那类|之类的?|什么的|在内))?的?(?:行业|板块|领域|方向|股票?|(?<!股)票|公司|企业|个股|标的)*")
+_LIST_TAIL = re.compile(r"(?:\s*(?:等等?|这些|这类|这种|那些|那类|之类的?|什么的|在内))?的?(?>行业|板块|领域|方向|股票?|(?<!股)票|公司|企业|个股|标的)*")
 _SWITCHED = re.compile(r"[\s,;吧了]*(?:还是|改成?|换成?|就|那)*(?:只?看看?|要|选|买|找)?\s*")
 _ANOTHER_NOT = re.compile(rf"\s*、\s*(?:{lx._NEG_VERB})")                     # 剔除钢铁和煤炭、不要 ST
 _CLOSED = re.compile(r"和|与|及|跟|还有")                                  # “甲、乙和丙”：到丙就列完了
 _GOES_ON = re.compile(r"\s*(?:$|且|并|而且|同时|然后|再(?!加)|另外|还要|还得|[\s.:~…·—&/-])")          # 清单说完了，后面是另一件事
 _SUCH_AS = re.compile(r"\s*的?\s*(?:等等?|之类|这些|这类|这种|那些|那类|一类|这样)的?\s*")               # 银行、券商等金融股
+_THEN = re.compile(r"\s*(?:吧|呗|咋样|怎么样|如何|呢)(?=\s*(?:[,;。!?)]|$))")                   # “不要银行，保险吧”：是接着剔除，还是换成看保险
 _ONLY_THAT = re.compile(r"\s*也?就?(?:行|可以|好|成|要)(?=\s*(?:的|了|吧)*\s*(?:[,;。!?)]|$))")
 _BARE_LEAD = re.compile(r"(?:[\s:、]|(?:请|麻烦|帮我|给我|帮忙)*[把将]|像|什么|比如说?|例如|那些?|这些?|至于|关于|对于|以及|还有|和|跟|与|及|我们?|所有的?|全部的?|凡是)*")
-_KEEP_IT = re.compile(r"(?!就(?:行|好|可以|是))(?:的|我|也|都|还是?|就|可以|能|倒是?|要|得|继续|照常|照样|仍然?|单独|帮我|给我|再)*"
+_KEEP_IT = re.compile(r"(?!就(?:行|好|可以|是))(?:的|我|也|都|还是?|就|可以|能|倒是?|要|得|继续|照常|照样|仍然?|单独|一起|一块儿?|一并|帮我|给我|再)*"
                       r"(?:保留|留下来?|留着?|要|看看?|看一?下|找找?|列(?:出来?|一下)?|考虑|可以|行|没问题|不动|不变|算|正常)(?:的|了|吧|啊|就行|就好|一下)*(?=\s*(?:[,;。、!?()\s]|$))")
-_QUIET = re.compile(r"(?:[\s的了吧啊哈哦嘛呀啦]|多?谢谢?(?:你|您|大家)?|感谢|拜托|辛苦|麻烦(?:你|您)?|就(?:行|好|可以|是)|即可|即刻)*")       # “……的票，谢谢”
+_QUIET = re.compile(r"(?>[\s的了吧啊哈哦嘛呀啦]|多?谢谢?(?:你|您|大家)?|感谢|拜托|辛苦|麻烦(?:你|您)?|就(?:行|好|可以|是)|即可|即刻)*")       # “……的票，谢谢”
 _REST_OF = re.compile(r"\s*,?\s*(?:的|那|其他|其它|别的|其余|剩下|所有|全部|这些?|那些?|\s)*")                       # 除了银行，其他金融股都不要
 _KEPT_AFTER = re.compile(r"\s*(?:我们?|还|也|都|就|可以|单独)*(?:要|保留|留下?|留着|看看?|选|买|考虑)(?=\s*(?:的|了|吧)*\s*(?:[,;。、!?)\s]|$))")
 _ASIDE = re.compile(r"[\s,;、。(]*(?:但是?|不过|只是|其中|而)?\s*")
@@ -68,6 +70,8 @@ WHOSE = "分不清这个数说的是前面那一项还是后面那一项，请�
 # 这几个概念后面单写一个数，说的就是对应的指标
 NUMBERED = {"div_high": "div_yield", "roe_high": "roe_ann", "debt_low": "debt_ratio"}
 _STILL = re.compile(r"\s*了?的?\s*,?\s*(?:不过|但是?|只是|而且|并且|同时|且)?\s*(?:这段时间|这?期间)?\s*")
+_PRICED = {"pe_ttm", "pb_mrq", "ps_ttm", "pcf_ttm"}          # 都是估值，可以互相替代
+_DAYS = re.compile(r"_(\d+)d$")                               # 指标按多少个交易日算
 HALF_ROE = "目录里的 ROE 是中报乘以 2 的年化值，和“中报 ROE”不是一个数，请写成“ROE 大于 15%”"
 KEEP_OR_DROP = "分不清“{}”是要保留还是剔除，请写成“只看……”或“不要……”"
 LISTED, EITHER = scope.LISTED, scope.EITHER
@@ -130,6 +134,7 @@ class _Run:
     spared: set[str] = field(default_factory=set)             # “剔除金融股，银行除外”：不剔除的那几个
     counted: bool = False                     # “银行和保险两个板块都不要”：点明了是哪几个，不往前管
     wanted: bool = False                      # “银行、证券都可以”
+    done: bool = False                        # “剔除银行后，白酒股”：清单到“后”为止，后面说的是要什么
     upto: int = 0
     since: int = -1                           # “除了银行，其他金融股都不要”：从“除了”说起
 
@@ -252,6 +257,7 @@ class _Parser:
                 if pat == ASK_FOR_PICKS:
                     self.picks.append(m.span())
                     self.claim(*m.span())
+                    self.marks[m.start()] = "荐"             # “券商推荐的……”和“推荐几只……”不是一回事，留给最后一步看
                 else:
                     self.add(*m.span(), "refused", reason=why)
 
@@ -266,7 +272,7 @@ class _Parser:
         """漏字、重复、颠倒：指出来问，不猜。"""
         field = f"(?:{ind.pattern(self.table).pattern})"
         near = [(re.compile(rf"(?<=[,;。!?])\s*股(?=除|不|别|剔|去|{field})"), "“股”像是打错了位置，请检查前后两句"),
-                (re.compile(rf"要不(?={field})"), "“要不”分不清是“或者”还是“不要”，请写成“只看……”或“不要……”")]
+                (re.compile(rf"[要再]不(?={field})"), "“要不、再不”分不清是“或者”还是“不要”，请写成“只看……”或“不要……”")]
         for rx, why in (*lx.SLIPS, *near):
             for m in rx.finditer(self.u):
                 if self.free(*m.span()):
@@ -298,13 +304,14 @@ class _Parser:
                 continue                                     # “除了银行，还有保险也不要”：两个都剔除
             has = ind.pattern(self.table).search(what) or any(re.search(p, what) for _, p in lx.FLAGS)
             if m["verb"] == "除" and not m["outside"] or has and m["more"] not in ("还", "也"):       # “除银行，还有保险”：是“除了”还是“剔除”
-                if self.free(m.start(), m.end("what")):
-                    self.add(m.start(), m.end("what"), "unsupported", reason="分不清这里是剔除还是保留，请写成“不要……”或“只看……”")
+                if self.free(*(span := (m.start(), m.end("outside" if m["outside"] else "what")))):
+                    self.add(*span, "unsupported", reason="分不清这里是剔除还是保留，请写成“不要……”或“只看……”")
                 continue
-            if has and not ind.pattern(self.table).match(rest[re.match(r"(?:要|想|得|看|买|选|有|可以|需要|考虑|包括|\s)*", rest).end():]):
-                # “除了银行，还要 PE 低于 15 倍”：银行是保留还是剔除，两种读法都说得通
-                if self.free(m.start(), m.end("what")):
-                    self.add(m.start(), m.end("what"), "unsupported", reason="分不清这里是剔除还是保留，请写成“不要……”或“只看……”")
+            named = ind.pattern(self.table).match(rest, re.match(r"(?:要|想|得|看|买|选|有|可以|需要|考虑|包括|\s)*", rest).end())
+            if has and (not named or re.compile(r"[^,。;!?]*?(?:(?<!除)[之以]?外(?!资|贸)|除外)").match(rest, named.end())):
+                # “除了银行，还要 PE 低于 15 倍”“除了券商，还要银行以外的”：前一个是保留还是剔除，两种读法都说得通
+                if self.free(*(span := (m.start(), m.end("outside" if m["outside"] else "what")))):
+                    self.add(*span, "unsupported", reason="分不清这里是剔除还是保留，请写成“不要……”或“只看……”")
                 continue
             self.claim(*m.span("verb"))
             self.marks[m.start()] = "除"
@@ -363,7 +370,7 @@ class _Parser:
             r.before = self.negation_before(r.a)
         r.after = self.negation_after(r.b)
         if r.before and not r.after and (m := lx.AFTERWARDS.match(self.u, r.b)):
-            r.b = m.end()
+            r.b, r.done = m.end(), True
         return r
 
     def _split(self, hits: list) -> list[_Run]:
@@ -378,6 +385,8 @@ class _Parser:
                 return [self._run(hits[:spaced]), self._run(hits[spaced:], negated=False)]
             self.add(r.start, r.end, "unsupported", reason=KEEP_OR_DROP.format(shown))
             return []
+        if r.before and r.after and spaced and lx.TOO.match(r.after.group()):          # 不要银行 白酒也不要
+            return [self._run(hits[:spaced]), self._run(hits[spaced:], negated=False)]
         kept = self._kept(r) if r.before and not r.after else None
         if (len(hits) > 1 and r.before and not r.after and r.before["verb"] not in lx.EXCEPT and self._alone(r.b) and not self._quiet(r.b)       # 剔除金融股、银行保留
                 or kept and ("留" in kept.group() or r.before["verb"] in lx.EXCEPT) and not re.match(r"\s*(?:都|全)", kept.group())):                                     # 除了银行保留，其他都不要
@@ -563,12 +572,6 @@ class _Parser:
         lo = max(self.u.rfind(c, 0, r.start) for c in ",;。!?") + 1
         return _BARE_LEAD.fullmatch(self.u, lo, r.start) is not None
 
-    def _has_own(self, r: _Run) -> bool:
-        """这一项前面、同一小句里，还写着别的要求或“想要、看”：“股息率高于 3% 的银行股”“看券商”。"""
-        lo = max(self.u.rfind(c, 0, r.start) for c in ",;。!?") + 1
-        said = self.u[lo:r.start]
-        return bool(self._residue(said)) or re.search(r"(?<!不)(?:要|看|选|买|找|挑)", said) is not None
-
     def _instead(self, b: int) -> bool:
         """“看银行股，算了，看券商”：后面紧接着换了一个行业。"""
         at = _SWITCHED.match(self.u, b)
@@ -581,8 +584,8 @@ class _Parser:
         gap, rest = self.u[r.hits[-2][1]:r.hits[-1][0]], self.u[r.b:]
         if gap.strip() in ("/", "&") and rest.lstrip().startswith(gap.strip()):
             return True                                      # 不要白酒 & 银行股 & 市盈率低于 8 倍
-        if gap.isspace():                                    # 不要白酒 银行股 市盈率低于 8 倍
-            return bool(self._residue(rest[_LIST_TAIL.match(rest).end():_CLAUSE_STOP.search(rest).start()]))
+        if gap.isspace():                                    # 不要白酒 银行股 市盈率低于 8 倍；剔除银行 金融股
+            return set() < self._codes(r.hits[:-1]) < self._codes(r.hits[-1:]) or bool(self._residue(rest[_LIST_TAIL.match(rest).end():_CLAUSE_STOP.search(rest).start()]))
         if self._alone(r.b) or _ANOTHER_NOT.match(self.u, r.b):
             return False
         return not (rest.startswith("的") or rest.lstrip().startswith("、") and _CLOSED.search(gap))
@@ -614,11 +617,12 @@ class _Parser:
                     # 剔除 ST，银行股，……；不要银行，保险，券商市盈率……；不要银行；白酒；不要银行，券商就行
                     split = ";" in self.u[chain[i - 1].end:r.a] and (len(chain) == 2 or re.match(r"\s*的?\s*;", self.u[last.end:]))
                     also = not alone and re.search(r"还有|以及|[和与及跟]", self.u[chain[i - 1].end:r.a])      # 剔除银行，还有保险市盈率低于 15 倍
-                    unsure = bool(also) or self._loosely(chain, i) or (alone and (chain[i - 1].kinds != {"industry"} or split or _ONLY_THAT.match(self.u, r.b))) or (not alone and opened > 1)
+                    unsure = bool(also) or self._loosely(chain, i) or set() < self._codes(chain[i - 1].hits) < self._codes(r.hits) or (alone and (chain[i - 1].kinds != {"industry"} or split or _ONLY_THAT.match(self.u, r.b) or opened == 1 and r is last and _THEN.match(self.u, r.b))) or (not alone and opened > 1)
                 elif sweeping and r is not last and not opened and not wanted and alone and (not self._listed_bare(r) or "industry" not in last.kinds):
                     unsure = True                            # 净利下滑超过 20% 的白酒，银行股都不要；帮我列出银行股，ST 都不要；银行股，ST 都不要
                 elif not wanted and not sweeping and alone:
-                    unsure = any(x.after and "industry" in x.kinds for x in (*chain[max(i - 1, 0):i], *chain[i + 1:i + 2]))    # 银行，保险不要
+                    unsure = any(x.after and "industry" in x.kinds and not (x.after["outside"] and self._codes(x.hits) < self._codes(r.hits))
+                                 for x in (*chain[max(i - 1, 0):i], *chain[i + 1:i + 2]))    # 银行，保险不要；“金融股，银行除外”只有一种读法
                 excluded = alone and not wanted and (bool(opened) or sweeping)
             elif not excluded and alone:
                 excluded = bool(opened) or sweeping
@@ -636,6 +640,8 @@ class _Parser:
                 self.excluded_from.add(r.a)
                 if swept:
                     self.swept_from.add(r.a)
+            elif r.done:
+                opened = 0
             elif excluded and opened and not r.after and not state:
                 self.excluded_until.add(r.end)               # “没亏损、负债率低于 60%”是两条描述，不是剔除清单
 
@@ -648,6 +654,7 @@ class _Parser:
             hits.append((a, tail.end() if tail.group().strip("的里中") else b, "industry", m.group()))
         for flag, pat in lx.FLAGS:
             hits += [(m.start(), m.end(), flag, m.group()) for m in re.finditer(pat, u)]
+        hits += [(*m.span(), "new", m.group()) for m in lx.UNDER_A_YEAR.finditer(u) if _DROPS_HERE.search(u, 0, m.start())]
         hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
         runs: list[list] = []
         last = -1
@@ -669,14 +676,16 @@ class _Parser:
 
     def _add_run(self, r: _Run, excluded: bool) -> None:
         self.claim(r.start, r.end)
+        if not excluded and r.kinds == {"new"} and lx.YOUNG.search(self.u):
+            return                                           # 次新股，上市不到 1 年：后面写明了多新才算新
         fields = {h[3] for h in r.hits if h[2] == "industry"}
         behind = r.after is not None and r.before is None
         if not excluded:
             letter = "J" if len(fields) > 1 else "I"
         elif r.after and r.after["outside"] and behind:
             letter = "Z"
-        elif r.before and r.before["verb"] in lx.THE_REST:
-            letter = "E"
+        elif r.before and (r.before["verb"] in lx.THE_REST or r.kinds == {"loss"} and r.before["verb"] == "不"):
+            letter = "E"                                     # “不亏损的公司”和“非 ST 股”一样，说的是一种公司，不是一个动作
         else:
             letter = ("Y" if behind else "X") if fields else ("G" if behind else "F")
         for i, (a, b, kind, word) in enumerate(r.hits):
@@ -711,8 +720,9 @@ class _Parser:
                     return _Mention(i, inner.b, inner.metrics, HALF_ROE)
         best: _Mention | None = None
         if m := lx.GROWTH_PAIR.match(u, i):
-            order = ("rev_yoy", "np_yoy") if m["rev"] else ("np_yoy", "rev_yoy")      # “分别”要按原文的先后配
-            best = _Mention(i, m.end(), tuple((mid, -1 if m["down"] or m["less"] else 1) for mid in order), bare=self._grew(m.group()))
+            order, fell = ("rev_yoy", "np_yoy") if m["rev"] else ("np_yoy", "rev_yoy"), m["down"] or m["less"]      # “分别”要按原文的先后配
+            best = _Mention(i, m.end(), tuple((mid, -1 if fell else 1) for mid in order), bare=self._grew(m.group()),
+                            issue="前面说的是增速，后面说的是下降，分不清“下降”管几项，请分开写" if fell and (m["own"] or m["own2"]) else "")
         for m in lx.windows(u, i):
             hit = lx.window_metric(m)
             found = _Mention(i, m.end(), (), hit) if isinstance(hit, str) else _Mention(i, m.end(), (hit,), bare=lx.BARE_MOVE.get(m["label"], ""))
@@ -723,7 +733,8 @@ class _Parser:
             best = _Mention(i, end, () if bad else tuple(dict.fromkeys(hits)), bad, bare="" if bad else lx.BARE_MOVE.get(label, ""))
         for rx, mid, sign in lx.METRICS:
             if (m := rx.match(u, i)) and (best is None or m.end() > best.b):
-                best = _Mention(i, m.end(), ((mid, sign),), bare=self._grew(m.group()) if mid in lx.GROWTH else "")
+                again = lx.SAME_NAME[mid].match(u, m.end()) if mid in lx.SAME_NAME else None          # 市盈率（PE）
+                best = _Mention(i, again.end() if again else m.end(), ((mid, sign),), bare=self._grew(m.group()) if mid in lx.GROWTH else "")
         if m := lx.CASH_RATIO.match(u, i):
             best = _Mention(i, m.end(), (("cash_content", 1),), ratio=True)
         if best is None and (m := lx.BARE_RETURN.match(u, i)):
@@ -751,6 +762,8 @@ class _Parser:
             times = (lx._value(m["share"]) or 0.0) / 100
         elif m["tenth"]:
             times = lx._DIGIT[m["tenth"]] / 10
+        elif m["off"]:                                       # 八折、八五折、85 折
+            times = float("0." + "".join(str(lx._DIGIT.get(c, c)) for c in m["off"]))
         elif m["half"]:
             times = 0.5
         if lx.read_number(self.u, m.end()):
@@ -790,7 +803,9 @@ class _Parser:
             if m := rx.match(u, j):
                 k = lx.LINK.match(u, m.end()).end()
                 if p := self.median(k):
-                    return _Pred(i, p.b, op, basis=p.basis, times=p.times, kind="basis", issue=p.issue)
+                    s = self.suffix(p.b)                      # 低于行业中位数的八折以下
+                    wrong = OPPOSITE if s and (s[0] in _LOWER) != (op in _LOWER) else ""
+                    return _Pred(i, s[1] if s else p.b, op, basis=p.basis, times=p.times, kind="basis", issue=p.issue or wrong)
                 if grew := lx.GREW.match(u, k):
                     k = grew.end()
                 n = lx.read_number(u, k)
@@ -911,7 +926,7 @@ class _Parser:
         ms: list[_Mention] = []
         i = 0
         while i < len(self.u):
-            m = None if self.taken[i] else self.mention_at(i)
+            m = None if self.taken[i] or self.u[i].isspace() else self.mention_at(i)
             if m and self.free(m.a, m.b):
                 ms.append(m)
                 i = m.b
@@ -933,14 +948,19 @@ class _Parser:
                 if ms[k].ratio:
                     unclear = any(not n.unit and 10 < abs(n.value) < 30 for n in p.nums)          # 15 是 15 倍还是 15%，看不出来
                     p = replace(p, nums=tuple(_as_percent(n) for n in p.nums), issue=p.issue or ("没有写是倍还是 %，可以写“大于 1 倍”或“大于 100%”" if unclear else ""))
-                if preds and (p.issue or p.side == "both" or p.side == preds[0].side or not self.fits(ms[k], p)):
+                both = preds and p.side == preds[0].side and (p.kind == "basis") != (preds[0].kind == "basis")       # 不超过 30 倍且低于行业中位数
+                if preds and (p.issue or p.side == "both" or p.side == preds[0].side and not both or not self.fits(ms[k], p)):
                     break
-                if preds and re.search(r"[,;、]", self.u[pos:p.a]) and not _AS_NOUN.match(self.u, p.b):
-                    break                                    # 负债率低于 60%，5% 以上的高股息：5% 说的不是负债率
+                if preds and re.search(r"[,;、]", self.u[pos:p.a]) and not _AS_NOUN.match(self.u, p.b) and not (
+                        (of := re.compile(r"\s*的\s*").match(self.u, p.b)) and ind.pattern(self.table).match(self.u, of.end())):
+                    break                                    # 负债率低于 60%，5% 以上的高股息：5% 说的不是负债率；“大于 0、低于 20 倍的保险股”是
                 gap = re.compile(r"\s*的?\s*").match(self.u, p.b).end()
                 nxt = next((n for n in range(k + 1, len(ms)) if ms[n].a == gap), None)
-                if nxt is not None and not chain(nxt) and (preds or (self.fits(ms[nxt], p) and not self.fits(ms[k], p))):
-                    break                                    # 3%以上股息率：数字属于后一个指标
+                if nxt is not None and not chain(nxt):
+                    if self._next_owns(ms[k], ms[nxt], p, pos if preds else -1) is True:
+                        break                                # 3%以上股息率：数字属于后一个指标
+                    if self._next_owns(ms[k], ms[nxt], p, pos if preds else -1) is None:
+                        p = replace(p, issue=WHOSE)
                 preds.append(p)
                 pos = p.b
                 if p.issue or p.kind in ("range", "doubled"):
@@ -956,7 +976,7 @@ class _Parser:
                 self.add(ms[k].a, floor, "unsupported", reason="读起来是两个指标相除或相乘，目录里没有这类比值；如果是两个都要满足，请分开写")
                 k += 2
                 continue
-            while not chain(k) and k + 1 < len(ms) and self._shared(ms[k], ms[k + 1]):
+            while not chain(k) and k + 1 < len(ms) and self._shared(ms[k], ms[k + 1]) and not (ms[k + 1].bare and self._leading(floor, group[0].a)):      # 5% 以上的股息率、净利润增长
                 k += 1
                 group.append(ms[k])
             preds, a, b = list(chain(k)), group[0].a, group[-1].b
@@ -1038,6 +1058,8 @@ class _Parser:
 
         逗号隔开时必须写了“都”；前一项自己就说完整了（近一年上涨、营收下降）也一样，不能让它借走后一项的数字。
         """
+        if self.u[cur.a - 1:cur.a] in ("高", "低"):
+            return False                                     # 高股息、负债率低于 60%：“高股息”自己就说完了
         gap, both = self.u[cur.b:nxt.a], _BOTH.match(self.u, nxt.b) is not None
         if not both and any(s < 0 for _, s in cur.metrics) != any(s < 0 for _, s in nxt.metrics):
             return False                                     # 营收增、净利润下降超过 20%：一个说增一个说降，数字只归后一个
@@ -1052,8 +1074,20 @@ class _Parser:
 
     def _stands_alone(self, m: _Mention, nxt: list[_Mention]) -> bool:
         """“营收增长的公司”是大于 0；“营收增长快”“营收增长潜力”不是。涨跌幅后面的字会由最后一步检查。"""
-        ends = lx.BARE_END.match(self.u, m.b) is not None or any(not self.u[m.b:x.a].strip() for x in nxt)
+        spaced = self.u[m.b:m.b + 1].isspace() and not self._residue(self._rest(m.b))                 # 净利润要增长 别的没了
+        ends = spaced or lx.BARE_END.match(self.u, m.b) is not None or any(not self.u[m.b:x.a].strip() for x in nxt)
         return bool(m.metrics) and (m.metrics[0][0] not in lx.GROWTH or ends)
+
+    def _next_owns(self, mine: _Mention, after: _Mention, p: _Pred, pos: int) -> bool | None:
+        """两个指标中间的数归后一个指标吗；看不出来时返回 None。pos：前一段比较到哪里为止，还没有就是 -1。"""
+        if pos < 0:
+            return self.fits(after, p) and not self.fits(mine, p)
+        if not after.bare or not self.fits(after, p):
+            return not after.bare                            # “近一年上涨”自己就说完整了，不用前面的倍数
+        if self.u[p.b:after.a].endswith("的"):
+            return True                                      # 负债率低于 60% 20% 以上的净利润增长
+        before, behind = (any(c.isspace() for c in x) for x in (self.u[pos:p.a], self.u[p.b:after.a]))
+        return None if before == behind else before          # 看空格挨着哪边：60%以下 20%以上净利润增长、10%以上20%以下 近一年上涨
 
     def _leading(self, floor: int, end: int) -> _Pred | None:
         """数字写在指标前面：3%以上的股息率、低于 15 倍的市盈率。"""
@@ -1137,6 +1171,10 @@ class _Parser:
         issue = next((x.issue for x in (*group, *preds) if x.issue), "")
         if any(g.half for g in group) and any(mid == "roe_ann" for g in group for mid, _ in g.metrics):
             issue = issue or HALF_ROE
+        if group[-1].bare and any(mid not in lx.GROWTH | lx.RETURNS for g in group[:-1] for mid, _ in g.metrics):
+            issue = issue or f"分不清“{self.t[group[-1].a:group[-1].b].strip()}”后面的数管不管前面那一项，请一项一项写，例如“毛利率高于 20%，净利润增长 20% 以上”"
+        if self._mixed_windows(group):
+            issue = issue or "前一项写了期间，后一项没写，分不清是不是同一段时间，请一项一项写。" + lx.WINDOWS_NOTE
         if self.u[:group[-1].b].endswith("涨跌幅") and len(preds) == 1 and preds[0].op in _UPPER and preds[0].nums and preds[0].nums[0].value > 0:
             issue = issue or "分不清跌得更多的算不算，请写“涨跌幅在正负 20% 以内”或“涨幅不超过 20%”"
         if any(p.op in _UPPER and p.kind == "num" and p.nums[0].value < 0 and re.search(r"内|不超过|至多|最多", self.u[p.a:p.b]) for p in preds):
@@ -1171,10 +1209,15 @@ class _Parser:
             n = preds.index(p)
             lo, hi = (a, cut[0] if len(preds) > 1 else b) if n == 0 else (cut[0], b)
             self.add(lo, hi, "explicit", metric=mid, op=op, value=value, basis=basis, reason="；".join(x for x in (note, revised) if x))
-            moved = re.search(r"([涨跌增升降长滑落])了\s*$", self.u[a:p.a])
+            moved = re.search(r"([涨跌增升降长滑落加少])了", self.u[max(a, p.a - 2):p.a + 1])
             if moved and p.op in _UPPER and p.kind == "num" and basis == "absolute" and mid in lx.GROWTH | lx.RETURNS and value:
                 fell = value < 0                             # “跌了不到 20%”：已经跌了，只是没跌那么多
                 self.add(lo, hi, "explicit", metric=mid, op="<" if fell else ">", value=0.0, reason=f"“{moved[1]}了”说的是已经{'下跌' if fell else '上涨'}" if mid in lx.RETURNS else f"“{moved[1]}了”说的是已经{'下降' if fell else '增长'}")
+
+    def _mixed_windows(self, group: list[_Mention]) -> bool:
+        """“近一年涨幅和最大回撤都不超过 20%”：回撤按固定的 120 日算，和前面写的一年不是一回事。"""
+        head, days = lx.WINDOW_HEAD.match(self.u, group[0].a), [_DAYS.search(g.metrics[0][0]) for g in group if g.metrics]
+        return bool(head) and any(d and days[0] and d[1] != days[0][1] and not lx.WINDOW_HEAD.match(self.u, g.a) for g, d in zip(group, days, strict=False))
 
     def _senseless(self, a: int, group: list[_Mention], out: list) -> str:
         """单条看都合法，合起来却不可能是这个意思：两头没有交集、像是整个市场的成交额、“市盈率可以达到 30 倍”。"""
@@ -1237,8 +1280,10 @@ class _Parser:
         for c in CONCEPTS:
             for s in c.synonyms:                             # “股息率高于……”不是“股息率高”
                 hits += [(m.start(), m.end(), c.id, None) for m in re.finditer(re.escape(s.lower()) + r"(?!(?<=[高低大小多少])[于过])", self.u)]
+                if ":" in self.u and (q := lx.QUALITY.fullmatch(s.lower())):            # 估值：低；波动：小
+                    hits += [(m.start(), m.end(), c.id, None) for m in re.finditer(rf"(?:(?<=^)|(?<=[,;。!?(]))\s*{re.escape(q['noun'])}(?:水平|要求|方面)?\s*:\s*(?:要|较|偏|比较|相对)?{q['how']}(?=\s*(?:[,;。、!?)]|$))", self.u)]
         for cid, pat, option in (*lx.CONCEPT_PATTERNS, *lx.ENGLISH_CONCEPTS):
-            hits += [(m.start(), m.end(), cid, option) for m in re.finditer(pat, self.u) if m.group()]
+            hits += [(m.start(), m.end(), cid, option) for m in re.finditer(pat, self.u) if m.group() and not (self.u[m.start() - 1:m.start()] in ("高", "低") and m.group()[0] not in "又也还都就不没别")]      # “低估值又低波动”里没有“估值又低”
         # 长的说法优先：“分红稳定”不会被“稳定”抢走，“比同行便宜”不会只认出“便宜”
         for a, b, cid, option in sorted(hits, key=lambda h: (h[0] - h[1], h[0])):
             c = by_id[cid]
@@ -1355,6 +1400,7 @@ class _Parser:
                 same = [k for k, (_, x, y) in enumerate(self.found) if y.kind == "explicit" and x == head.start()]
             else:
                 continue
+            about |= _PRICED if about & _PRICED else set()                      # 低估值（市销率低于 1 倍）：用哪个估值指标由用户定
             if any(self.found[k][2].metric in about for k in same):
                 x, y, e = self.found[same[0]]
                 note = f"“{s.text}”按这里写明的口径执行"
@@ -1403,6 +1449,9 @@ class _Parser:
         """“金融股里市盈率低于 8 倍的银行股”“金融股（银行、保险）”：后面点了名，就只看点名的；没说清是包含还是补充的要问。"""
         kept = [(n, a, b, s) for n, (a, b, s) in enumerate(self.found) if s.kind == "industry"]
         drop = []
+        for (_, _, b, s), (n, a, _, note) in zip(kept, kept[1:], strict=False):
+            if set(s.industry_codes) < set(note.industry_codes) and self.u[b:a].strip() == "(":      # 银行股（金融行业）：括号里只是注明大类
+                drop.append(n)
         for n, a, b, wide in kept:
             later = next((x for x in kept if x[0] > n and set(x[3].industry_codes) < set(wide.industry_codes)
                           and (self.shape[x[1]][1] != self.shape[a][1] or not self.u[b:x[1]].strip(" 的"))), None)      # “金融行业的 银行”不是并列
@@ -1413,7 +1462,7 @@ class _Parser:
                 drop.append(n)
             else:
                 self._reject(n, f"“{wide.text}”已经包含“{later[3].text}”，请只写要看的那一个")
-        for n in reversed(drop):
+        for n in sorted(drop, reverse=True):
             del self.found[n]
 
     def _steady(self) -> None:
@@ -1461,11 +1510,48 @@ class _Parser:
                     self.claim(*m.span())
             elif left[2].kind == "industry" and (m["also"] != "也" or not wanted) and len(fields) > 1:
                 self.claim(*m.span())
-            elif self.shape.get(left[0], ("",))[0] in ("E", "Z"):
+            elif self.shape.get(left[0], ("",))[0] in ("E", "Z") and m["also"] != "也":      # “不是银行股都可以”是剔除，“不是银行股也可以”不是
                 self.claim(*m.span())
 
     # ── 6. 剩下的字 ──────────────────────────────────────────────────
+    def headings(self) -> None:
+        """小标题和“在……的基础上”：说的就是后面、前面那条要求，自己不添内容。"""
+        for m in lx.CAPTION.finditer(self.u):
+            if self.free(*m.span("what")) and lx.heading(m["what"]):
+                self.claim(*m.span("what"))
+        for m in lx.NO_LIMIT.finditer(self.u):
+            if self.free(*m.span()):
+                named = any("industry" in s.kind or s.kind == "universe" for _, _, s in self.found)
+                self.add(*m.span(), "unsupported", reason=scope.NO_LIMIT) if named else self.claim(*m.span())
+        for rx, about in lx.TOPIC:
+            for m in rx.finditer(self.u):
+                near = next((s for a, _, s in self.found if a >= m.end()), None)
+                if near and self.free(*m.span()) and about & self._about(near):
+                    self.claim(*m.span())
+        for m in lx.GIVEN.finditer(self.u):
+            start = max(self.u.rfind(c, 0, m.start()) for c in ",;。!?") + 1
+            said = [a for a, b, _ in self.found if a >= start and b <= m.start("what")]
+            if said and self.free(*m.span("what")) and (at := self.u.rfind("在", start, said[0])) >= 0 and self.free(at, at + 1):
+                self.claim(*m.span("what"))
+                self.claim(at, at + 1)
+        for m in lx.AS_DAYS.finditer(self.u):
+            last = next((s for _, b, s in reversed(self.found) if b <= m.start()), None)
+            if last and lx.DAYS.get(last.metric or "") == int(m[1]) and self.free(*m.span()):
+                self.claim(*m.span())
+        for m in lx.ANY_NOT.finditer(self.u):
+            if self.free(*m.span("not")):
+                self.claim(*m.span("not"))
+
+    @staticmethod
+    def _about(s: Segment) -> set[str]:
+        if s.kind == "concept":
+            return {c.metric for o in CONCEPTS_BY_ID[s.concept_id].options for c in o.conds}
+        profit = s.metric == "pe_ttm" and s.op in (">", ">=") and s.value == 0          # 盈利：不亏损
+        return {"industry"} if "industry" in s.kind else {"universe"} if s.kind == "universe" else {"profit" if profit else s.metric or ""}
+
     def leftovers(self) -> None:
+        self.found.sort(key=lambda x: x[0])
+        self.headings()
         for rx in (lx.ALL_REQUIRED, lx.POLITE_IF):
             for m in rx.finditer(self.u):
                 if self.free(*m.span()):
@@ -1492,6 +1578,14 @@ class _Parser:
             i = j
         self._join_unread()
 
+    def wording(self) -> None:
+        """每个字都认得，合起来却不在已知安全的说法里：停下来问。前面已经有别的问题要问时，就不再多问。"""
+        if any(s.kind in ("unsupported", "refused") for _, _, s in self.found):
+            return
+        self.found.sort(key=lambda x: x[0])
+        for a, b, why in list(wording.check(self.fixed, self.taken, self._tokens(), self.marks)):
+            self.found.append((a, b, Segment(text=self.t[a:b].strip(" ,、。;:"), kind="unsupported", reason=why)))
+
     def _join_unread(self) -> None:
         """“港股我习惯看 free cash flow”被空格切成几截，合成一处来问，只给一个“去掉”按钮。"""
         out: list[tuple[int, int, Segment]] = []
@@ -1511,7 +1605,7 @@ class _Parser:
             return m.group()
         piece = lx.CLOSING.sub("", piece)
         core = lx.HARMLESS.sub("", piece)
-        return core or "".join(lx.CANNOT_DROP.findall(re.sub(r"有没有|不过|不仅仅?|不但|不光|不只|不限行业|行业不限|特别|别的", "", piece)))
+        return core or "".join(lx.CANNOT_DROP.findall(re.sub(r"有没有|不过|不仅仅?|不但|不光|不只|不[限分]行业|不[管论](?:什么|哪个)行业|行业不限|缺一不可|特别|别的", "", piece)))
 
     def _unknown(self, a: int, b: int, core: str) -> None:
         piece = self.u[a:b]
@@ -1596,6 +1690,7 @@ class _Parser:
         self.asks_for_picks()
         self.context()
         self.leftovers()
+        self.wording()
         self.found.sort(key=lambda x: x[0])
         return _dedupe([s for _, _, s in self.found])
 

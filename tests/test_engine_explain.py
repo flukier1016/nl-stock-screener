@@ -317,3 +317,10 @@ def test_monitor_says_exactly_why_each_stock_left(tmp_path, monkeypatch):
         "600004": ("样本4", "上市日期缺失，无法判断上市年限"),
         "600005": ("600005.SH", "已不在当前行情名单里，可能已经退市或换了代码"),
     }
+
+
+def test_a_metric_with_a_value_shows_every_number_behind_it():
+    ds = load_demo()
+    for metric in (m.id for m in METRICS):
+        for code in ds.frame.index[ds.frame[metric].notna()][:40]:
+            assert "—" not in explain._raw_trace(ds, code, metric), (metric, code)

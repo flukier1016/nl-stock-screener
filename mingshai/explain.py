@@ -114,7 +114,7 @@ def evidence(ds: Dataset, result: dict, s: Strategy, code: str) -> dict:
         else:
             base = e.basis_value.get(code)
             peers = e.peers.get(code)
-            scope = f"所属行业「{r.get('industry_name') or '未知'}」" if c.basis == "industry_median" else "全市场"
+            scope = f"所属行业「{_s(r.get('industry_name')) or '未知'}」" if c.basis == "industry_median" else "全市场"
             if base is None or pd.isna(base):
                 thr_text = f"{OP_TEXT[c.op]} {scope}中位数（可比公司 {int(peers or 0)} 家，不足 5 家无法计算）"
             else:
@@ -175,7 +175,7 @@ def evidence(ds: Dataset, result: dict, s: Strategy, code: str) -> dict:
     uncertain.append(f"财务数据统一取 {REPORT_LABELS[REPORT_LATEST]}；若该公司三季报已在快照之后披露，结论可能变化。")
     verdict = _verdict(row, items, pool)
     return {
-        "thscode": code, "name": r["name"], "industry": r.get("industry_name"),
+        "thscode": code, "name": r["name"], "industry": _s(r.get("industry_name")),
         "industry_l1": _s(r.get("industry_l1")), "category": row["category"],
         "category_text": CATEGORY_TEXT[row["category"]], "verdict": verdict, "items": items,
         "facts": facts, "inferences": inferences, "uncertain": list(dict.fromkeys(uncertain)),

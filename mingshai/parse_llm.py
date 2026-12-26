@@ -254,6 +254,8 @@ _ENDS = re.compile(rf"(?P<head>(?:{_OUT}|{_NOT}|{_ONLY_IF}|{_WHICH}|{_WHEN}|{_AN
 # 引文里另有所指的：条件、否定、选择、时间、并列，还有数字、排名和比较。“分红率超过 70%”当成“高股息”，等于把用户写的数字丢了
 _INSIDE = re.compile(rf"{_NOT}|{_ONLY_IF}|{_WHICH}|{_WHEN}|{_AND}|{_OUT}|[,;。、!?]|\d|最(?!近|新)|越|比(?!较|例)|[高低大小多少]于|超过|"
                      r"[一二两三四五六七八九十百千半几]+(?:倍|%|成|分之|个|年|月|季|天|亿|万|只|家|块|元)")
+_HAVE = re.compile(r"(?:(?<![没只仅还也都])(?:具有|具备|拥有|有)着?(?:非常|十分|特别|比较|相当|很)?\s*)?$")
+_AMONG = re.compile(r"(?:行业(?:里面?|中|内)?的?)?\s*$")
 _SCOPE_WORDS = {"hs300": "大盘股", "zz500": "中盘股", "zz1000": "小盘股"}
 
 
@@ -268,7 +270,11 @@ def _put_back(reading: Reading, model: list[Segment], industries: dict[str, str]
         for a, b in reading.fills(s.text):
             m = _ENDS.fullmatch(reading.text, a, b)
             lo, hi = m.span("core") if m["core"] else (a, b)                   # “好公司”全是虚字，整段换掉
-            if _INSIDE.search(reading.text, lo, hi):
+            if s.kind == "concept" and not re.match(r"[^,;。!?]*[吗么呢?]", reading.text[hi:]):
+                lo = _HAVE.search(reading.text, 0, lo).start()                     # “有很深的护城河”换成“盈利能力强”，“有”跟着一起换
+            if s.kind == "universe" and "行业" in s.text:
+                lo = _AMONG.search(reading.text, 0, lo).start()                    # “行业里的巨无霸”换成“大盘股”，不能剩下“行业”
+            if _INSIDE.search(reading.text, m.start("core") if m["core"] else a, hi):
                 return f"AI 把“{s.text}”整段当成了一个说法，里面还夹着数字、比较或者别的意思", False
             words.setdefault((lo, hi), []).append(_standard(s))
     text, at = "", 0

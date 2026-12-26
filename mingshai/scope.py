@@ -35,7 +35,7 @@ class Token:
 R, S, DROP = "[CDWV]", "[IJUO]", "[XYFG]"
 _NOUN = r"(?:的?(?:那[种些类]|这[种些类])?的?(?:上市)?(?:公司|企业|个股|股票|股|票|标的))"
 _END = r"(?=\s*(?:的|了|吧|啊|哈|呢|哦|嘛|呀)*\s*(?:[,;。、!?)\s]|$))"
-_FINE = r"(?:可以|行|成|ok|可|没关系|没问题|没事|无所谓|不要紧|能要|能看|能买|能接受|能考虑)(?:看看?|考虑(?:一下)?|要|有|买|选|关注|接受|进来|保留|留下来?|留着?)*"
+_FINE = r"(?:可以|行|成|ok|可|没关系|没问题|没事|无所谓|不要紧|能要|能看|能买|能接受|能考虑)(?>看看?|考虑(?:一下)?|要|有|买|选|关注|接受|进来|保留|留下来?|留着?)*"
 _KEEP = r"(?:要|留|保留|看|选|考虑|列|来|买|找|除外|例外|不算|不剔|不排)"
 _STATE = r"的|整体|平均|目前|现在|当前|眼下|最近|近期|最新|今天|这几天|很|比较|挺|非常|还|也|都|又|已经|走|表现|是|有点|太|要求?|得|必须|普遍|基本|属于|在"
 _NOW = rf"(?:里|中|内|{_STATE})"
@@ -80,7 +80,7 @@ _RULES: list[tuple[str, str, str]] = [
     (rf"{DROP}[^A-Z]*(?:但是?|不过|只是|可是|然而)(?=[^,;。]*{_KEEP})[^A-Z,;。]*(?P<x>[CDWVIJUO])", EXEMPT, ""),   # 不要银行股，但市盈率低于 5 倍的可以保留
     (rf"可以是(?P<x>{_ANY}).*也可以是", EITHER, "unsupported_or"),
     (rf"(?P<x>J){_NOUN}?(?:也|还|倒)*{_FINE}{_END}", ALLOW, ""),
-    (rf"(?P<x>{DROP}){_NOUN}?(?:也|都|全)*{_FINE}{_END}", ALLOW, ""),
+    (rf"(?P<x>{DROP}){_NOUN}?(?:也|都|全)*{_FINE}{_END}|(?P<y>[EZ])的?{_NOUN}?(?:我|倒|还)*也(?:都|全)*{_FINE}{_END}", ALLOW, ""),
     (r"(?:可以|允许|能接受)(?:是|有|选|看看?|要|买|包括|考虑|接受)?(?P<x>[IJUODVXFYG])", ALLOW, ""),
     (rf"(?P<x>{S})[^A-Z]*?(?:其他|其它|别的|其余)(?:的?(?:行业|板块|公司|股票|范围)的?(?:也|都)*|的?也){_FINE}", ALLOW, ""),
     # 满足其一
@@ -96,6 +96,7 @@ _RULES: list[tuple[str, str, str]] = [
     (rf"{S}{_NOUN}?\s*,?\s*{_BESIDES}\s*(?P<x>{R})的{_NOUN}?{_END}", EITHER, "unsupported_or"),            # 银行股，还有股息率高于 5% 的股票
     (rf"{R}的{_NOUN}?\s*,?\s*{_BESIDES}\s*(?P<x>{R})的{_NOUN}?{_END}", EITHER, "unsupported_or"),
     (rf"{R}(?:的{_NOUN}?|{_NOUN})\s*,?\s*{_BESIDES}\s*(?P<x>{S})", EITHER, "unsupported_or"),
+    (rf"{R}{_NOUN}?\s*[,;]?\s*(?:另外|再)(?:还|再)?(?:给我|帮我)?(?:来(?:点|些|几[只家个支])?|看看|加上?)(?:一?[点些])?(?P<x>{S})", ALSO, ""),
     (rf"{R}的(?:公司|企业|个股|股票|票|标的)\s*、\s*(?:(?P<x>{R})(?:的?(?:公司|企业|个股|股票|股|票|标的)){_END}|(?P<y>{S}))", EITHER, "unsupported_or"),
     (rf"{R}的{_NOUN}?{_DO}\s*[,;、]\s*[^A-Z,;、]{{0,4}}(?P<x>{R})的{_NOUN}?{_DO}{_END}", EITHER, "unsupported_or"),     # ……的列一下，……的也列一下
     (rf"{R}的{_NOUN}?\s*[,、\s]\s*(?P<x>{R})的{_NOUN}?\s*,?\s*(?:都|全都?|一起|各){_DO}{_END}", EITHER, "unsupported_or"),
@@ -108,7 +109,7 @@ _RULES: list[tuple[str, str, str]] = [
     (rf"列[^A-Z,;、]{{0,4}}{R}的.*?列[^A-Z,;、]{{0,4}}(?P<x>{R})的", EITHER, "unsupported_or"),
     (rf"(?:{R}[^A-Z,;。、]{{0,4}}/\s*(?P<x>{_ANY})|{S}[^A-Z,;。、]{{0,4}}/\s*(?P<y>{R}))", SLASH, "unsupported_or"),
     (rf"{R}[^A-Z]*还是(?:要|看|选|用|按|得|就)*(?P<x>{R})", CHANGED, ""),
-    (rf"{S}[^A-Z]*还是(?:只)?(?:要|看|选|用|按|得|就)*(?P<x>{S})", CHANGED, ""),                              # 银行股，还是看煤炭股吧
+    (rf"{_ANY}[^A-Z]*还是(?:只)?(?:要|看|选|用|按|得|就)*(?P<x>{S})", CHANGED, ""),                              # 银行股，还是看煤炭股吧
     # 也要、要有：是只看它，还是把它加进来
     (rf"(?P<x>{S}){_NOUN}?(?:也|都也)[^A-Z,;。]{{1,8}}{_END}", ALSO, ""),                                     # 银行股也看看；银行股也想看
     (rf"^(?:(?!既).)*也(?!就是|即)[^A-Z,;。]{{0,8}}(?P<x>{S})", ALSO, ""),                                    # 也看一下银行股
@@ -116,18 +117,20 @@ _RULES: list[tuple[str, str, str]] = [
     (rf"(?P<x>{S}){_NOUN}?(?:也|都)?(?:要|得|必须|需要)有{_END}", ALSO, ""),
     # 其他行业、行业不限
     (rf"(?P<x>{S})[^。]*?{_OTHER}(?:行业|板块|公司|企业|股票|个股|范围)(?!{_FREE})", OTHERS, ""),
+    (rf"(?P<x>[IJ])[^。]*?{_OTHER}(?:行业|板块)的?(?:也|都|全)*(?:要(?!求)|看(?!不)|行(?!业)|可以|好|成|ok|不限|不论|无所谓|随便|随意|没有?要求)", OTHERS, ""),
     (rf"(?P<x>{S})[^A-Z]*?{_OTHER}(?:也|都|全)*(?:要(?!求)|看看?|来点?|列|找|考虑|可以|行(?!业)|好|算)(?!不)[^A-Z,;。]{{0,4}}{_END}", OTHERS, ""),     # 银行股，其他都要
     (rf"(?P<x>{S})[^A-Z]*?(?:看看?|要|找|选|换)[^A-Z,;。]{{0,2}}{_OTHER}{_END}", OTHERS, ""),                  # ……都是银行股，想看别的
-    (rf"(?:(?:行业|板块){_FREE}|(?:不限|所有|全部|任何)的?(?:行业|板块)(?!(?:里面?|中|当中|之中)的?(?:只|仅))).*?(?P<x>[IJ])", NO_LIMIT, ""),
+    (rf"(?:(?:行业|板块){_FREE}|(?:不限|不分|不管|不论|无论|所有|全部|任何)(?:什么|哪个|哪些)?的?(?:行业|板块)(?!(?:里面?|中|当中|之中)的?(?:只|仅))).*?(?P<x>[IJ])", NO_LIMIT, ""),
+    (r"(?P<x>[IJ]).*?(?:不限|不分|不管|不论|无论|任何)(?:什么|哪个|哪些)?的?(?:行业|板块)", NO_LIMIT, ""),
     (rf"(?P<x>[IJ]).*?(?<!其他)(?<!其它)(?<!其余)(?<!别的)(?<!的)(?:行业|板块){_FREE}", NO_LIMIT, ""),
     # 举例：银行这样的高股息股票
     (rf"(?P<x>[IJ])(?:股票?|行业|板块)?(?:等等?|这样|那样|这种|那种|这类|那类|一类|之类)的?[^A-Z,;。、]{{0,2}}{R}", SUCH_AS, ""),
     (rf"(?P<x>[IJ])(?:股票?|行业|板块)?(?:这样|那样)的?{_NOUN}?{_END}", SUCH_AS, ""),                          # 银行这样的股票，市盈率低于 15 倍
     # 不同范围各有各的条件
-    (rf"(?:{S}|A).*{_REST}(?:的|里面?|中|则|就|都|全|要求?|得|也|只要?|看|按|用|需要|放宽到?|可以|是|[\s,:;])*(?P<x>{R})", SEVERAL, ""),
+    (rf"(?:{S}|A).*{_REST}(?>的|里面?|中|则|就|都|全|要求?|得|也|只要?|看|按|用|需要|放宽到?|可以|是|[\s,:;])*(?P<x>{R})", SEVERAL, ""),
     (rf"{R}.*其中(?:的|有|包括)*(?P<x>[IJ]).*{R}", "“其中”后面的条件只管这个行业，请拆成两次筛选", ""),
     # 剔除其中一部分
-    (rf"(?P<x>{R})(?:的|公司|企业|个股|股票?|(?<!股)票|标(?=的)|上市|里面?|中|那[种些类]|这[种些类])*[YGZ]", PART, "complex_negation"),
+    (rf"(?P<x>{R})(?>的|公司|企业|个股|股票?|(?<!股)票|标(?=的)|上市|里面?|中|那[种些类]|这[种些类])*[YGZ]", PART, "complex_negation"),
     (rf"(?P<x>[UO])的?{_NOUN}?[YGZ]", PART, "complex_negation"),
     (rf"(?P<x>[XF]){_NOUN}?(?:里面?|中|当中|之中|里头|那种|这种|那些|内)的?[^A-Z,;。!?、\s]{{0,3}}[CDWVUO]", PART, "complex_negation"),
     (rf"(?P<x>E){_NOUN}?(?:里面?|中|当中|之中|里头|内)的?D", PART, "complex_negation"),
@@ -149,10 +152,10 @@ _RULES: list[tuple[str, str, str]] = [
      rf"(?:行业|板块|组合|指数){_NOW}*(?P<x>{R})", WHOLE, ""),
     (rf"(?P<x>{R}){_NOUN}?的?(?:都|大多|主要|一般)*(?:是|在|属于|分布在?|来自|集中在)(?:哪些|什么|哪几?个|哪)(?:行业|板块|领域|赛道)", WHOLE, ""),
     (rf"(?:市场|大市|股市|行情)(?:的|{_NOW})*(?<![里中内])(?P<x>{R})", WHOLE, ""),
-    (rf"(?P<x>O)(?:(?:{_STATE})+{R}|[CDW])", "读起来说的是指数，不是个股；想在这个范围里选股，请写“大盘股里……”或“沪深300成分股里……”", ""),
+    (rf"(?P<x>O)\s*(?:(?:{_STATE})(?:{_STATE}|\s)*{R}|[CDW])", "读起来说的是指数，不是个股；想在这个范围里选股，请写“大盘股里……”或“沪深300成分股里……”", ""),
     # 指向工具不知道的名单
     (r"^[^A-Z]*?(?:其中|其余|其他|别的|剩下)(?:的|里面?|中|股票|公司|行业)*(?P<x>[A-Z])", WHICH, ""),
-    (r"^[^A-Z]*?(?:这些|那些|上面|上述|以上|刚才|之前|前面|这个|那个|这批|这几[只个]|从|在)*的?(?:股票池|股票|名单|组合|票|(?<!上市)公司|标的|列表|结果|清单|条件)(?:的?基础)?(?:里面?|中|当中|之中|上|内)[^A-Z]*(?P<x>[A-Z])", WHICH, ""),
+    (r"^[^A-Z]*?(?:这些|那些|上面|上述|以上|刚才|之前|前面|这个|那个|这批|这几[只个]|从|在)*的?(?<!所有)(?<!全部)(?<!所有的)(?<!全部的)(?:股票池|股票|名单|组合|(?<!股)票|(?<!上市)公司|标的|列表|结果|清单|条件)(?:的?基础)?(?:里面?|中|当中|之中|上|内)[^A-Z]*(?P<x>[A-Z])", WHICH, ""),
     (r"^[^A-Z]*?(?:这些|那些|它们|他们|这里|那里|上面)的?(?:里面?|中|当中|之中|里头)[^A-Z]*(?P<x>[A-Z])", WHICH, ""),
     (r"(?:我们?|自己|本人)的?(?:股票池|股票|名单|组合|票|自选|持仓)(?:里面?|中|当中|之中|上|内)?[^A-Z,;。]*(?P<x>[A-Z])", WHICH, ""),
     # 提问
@@ -160,11 +163,8 @@ _RULES: list[tuple[str, str, str]] = [
     (r"(?:怎么|如何)(?:定义|算|看待?|理解|判断)(?P<x>[CDWVIJUO])", ASKS, ""),
     (rf"(?P<x>[CDWVIJUO]){_NOUN}?(?:到底)?(?:是|算|指)?(?:的是)?(?:什么|啥|怎么|如何)(?:意思|定义|算的?|概念|标准|回事|来的|看)", ASKS, ""),
     (rf"(?P<x>{_ANY}){_NOUN}?(?:到底)?是(?:什么|啥|多少)(?=\s*(?:[,;。!?]|呢|啊|$))", ASKS, ""),
-    (rf"(?P<x>{_ANY}){_NOUN}?的?(?:你|您|咱|大家|现在|还|能|可以|该|有谁|有人|谁|会|敢|想)*(?:要|看|买|选|碰)(?:吗|么|嘛|不)(?=\s*(?:[,;。!?]|$))", ASKS, ""),
     (rf"(?P<x>{_ANY}){_NOUN}?的?有?谁(?:会|敢|想|还)*(?:要|看|买|选|碰)", ASKS, ""),
-    (rf"(?P<x>[XYE]){_NOUN}?了?(?:吗|么)(?=\s*(?:[,;。!?]|$))", ASKS, ""),
     (rf"(?P<x>{DROP}){_NOUN}?(?:那|还|就|应该|该|能|可以|又)*(?:看|买|选|要)点?(?:什么|啥|哪些|哪个|谁)(?:好|合适|呢)*(?=\s*(?:[,;。!?]|$))", ASKS, ""),
-    (r"(?P<x>[WD])了?(?:吗|么|没有?|不)(?=\s*(?:[,;。!?]|$))|(?<![^,;。!?\s])(?P<y>[CV])(?:吗|么)(?=\s*(?:[,;。!?]|$))", ASKS, ""),       # 市盈率低于 15 倍，盈利能力强吗
     # 预测、历史、比较
     (rf"(?:将(?:要|会|有|能)|将(?![^,;。]*(?:列|找|筛|选|挑|查|展示|显示|给我))|快要?|即将|应该(?:会|能|可以))(?:有|是|继续|保持|持续)*(?P<x>{R})", FORECAST, ""),
     (rf"(?<!机)(?<!不)会(?:有|是|继续|持续|保持)*(?P<x>{R})", FORECAST, ""),
@@ -187,12 +187,14 @@ _RULES: list[tuple[str, str, str]] = [
     (rf"(?:^|(?<=[,;。、!?\s:]))中(?P<x>{R})", "没有这个中间档位，请改成具体的数字，例如“市盈率 15 到 25 倍”", ""),
 ]
 RULES = [(re.compile(pat), why, code) for pat, why, code in _RULES]
-_WITH_MUST = re.compile(rf"D的{_NOUN}?\s*,?\s*(?P<then>[CWV])")
-_MUST = re.compile(r"必须|需要?|应该?|得|要")
+_WITH_MUST = re.compile(rf"D的{_NOUN}?\s*,?\s*(?P<then>[CWV])|^[^A-Z]*(?P<high>D)\s*[,;]\s*(?P<next>[CWV])")
+_MUST = re.compile(r"必须|需要?|应该?|得|要|至少|起码")
 _EXCEPTED = re.compile(rf"[CDWVXYFG]{_NOUN}?的?[\s,;、。(]*(?:但是?|不过|只是|其中)?\s*(?P<x>Z)")
 _DROPS = re.compile(r"(?:剔除|剔掉|排除|去掉|去除|过滤掉?|踢掉|不要|不看|不买|不选|不碰|不考虑|别要|别选|别买)(?:掉|所有|那些|这些|的)*(?:$|(?=.))")
-_ASK = re.compile(r"来点|来几[只个家支]|来一?些|整点|搞点|几[只支](?!股)|有哪些|有什么|有没有|各来")
-_CLAUSE = re.compile(r"[,;。!?()\[\]、\s]+")
+_ASK = re.compile(r"来点|来几[只个家支]|来一?些|整点|搞点|几[只支](?!股)|哪些|有什么|有没有|有吗|各来|再(?:帮我|给我|来)?找|找一找|看一看|选一选|挑一挑|筛一筛|查一查|搜一搜|列一列")
+_ONCE_MORE = re.compile(r"^(?!.*(?:里|其中|从中)).*再(?:帮我|给我|来)?找")
+# 顿号和空格连着的几条要求（“沪深 300 里高股息、低估值的银行股”）说的是同一批股票，不拆开
+_CLAUSE = re.compile(r"[,;。!?()\[\]]+[,;。!?()\[\]、\s]*|(?:(?<![CDWV])(?<![CDWV]的)[、\s]|[、\s]+(?![CDWV、\s]))[,;。!?()\[\]、\s]*")
 
 
 def skeleton(u: str, taken: list[bool], tokens: list[Token], marks: dict[int, str]) -> tuple[str, list[int]]:
@@ -229,21 +231,23 @@ def check(u: str, asked: str, taken: list[bool], tokens: list[Token], marks: dic
 
 def _twice(text: str, who: list[int]) -> Iterator[tuple[int, str, str]]:
     """“来点低估值的，也来点高股息的”“……有哪些？……有哪些？”：问了两回，是两拨股票。"""
-    asked = 0
+    asked, named = 0, False                                  # named：前面点过要找什么
     for a, b in _clauses(text, r"[,;。!?]+"):
         k = next((who[i] for i in range(a, b) if text[i] in "CDWVIJUO"), None)
         if k is not None and _ASK.search(text[a:b]):
             asked += 1
-            if asked == 2:
+            if asked == 2 or named and _ONCE_MORE.search(text[a:b]):
                 yield k, EITHER, "unsupported_or"
+                return
+        named = named or k is not None and re.search(r"[CDWVIJUO][^XYFGEZ]*$", text[a:b]) is not None
 
 
 def _inner(text: str, who: list[int], tokens: list[Token], u: str) -> Iterator[tuple[int, str, str]]:
     """“市盈率高于 30 倍的，净利润增速要高于 50%”是条件句：后一条里有没有“要、必须”，得看原文才知道。"""
     for m in _WITH_MUST.finditer(text):
-        after = tokens[who[m.start("then")]]
-        if _MUST.search(u[after.a:after.b]):
-            yield who[m.start()], IF, ""
+        first, after = tokens[who[m.start("high") if m["high"] else m.start()]], tokens[who[m.start("next") if m["high"] else m.start("then")]]
+        if _MUST.search(u[after.a:after.b]) and not (m["high"] and (_MUST.search(u[first.a:first.b]) or re.search(r"[涨跌近]", u[first.a:first.b]))):
+            yield who[m.start("high") if m["high"] else m.start()], IF, ""      # 市盈率高于 30 倍，净利润增速要高于 50%；“近一年下跌，市盈率要低于 15 倍”只有一种读法
 
 
 def _excepted(text: str, who: list[int], tokens: list[Token], u: str) -> Iterator[tuple[int, str, str]]:
@@ -271,6 +275,10 @@ def _groups(text: str, who: list[int], tokens: list[Token]) -> Iterator[tuple[in
         mine = frozenset().union(*(tokens[k].key for _, k in scopes)) if scopes else frozenset()
         fields = named.get("industry", frozenset())
         news = [k for ch, k in scopes if ch in "IJ" and not tokens[k].key <= fields]
+        fields_here = [k for ch, k in part if ch in "IJ"]
+        between = [k for j, k in zip(fields_here, fields_here[1:], strict=False) if tokens[j].key != tokens[k].key and any(ch in "CDWV" and j < n < k for ch, n in part)]
+        if between:
+            yield between[0], SEVERAL, ""                    # 银行股里高股息的白酒股
         if scopes and needs:
             k = scopes[0][1]
             if (any(mine != o for o in owners) or (first in "IJUOA" and alone)
