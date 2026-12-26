@@ -324,3 +324,12 @@ def test_a_metric_with_a_value_shows_every_number_behind_it():
     for metric in (m.id for m in METRICS):
         for code in ds.frame.index[ds.frame[metric].notna()][:40]:
             assert "—" not in explain._raw_trace(ds, code, metric), (metric, code)
+
+
+def test_demo_dividend_trace_matches_the_yield_it_prints():
+    ds = load_demo()
+    row = ds.frame.loc[ds.frame["div_yield"].notna()].iloc[0]
+    shown = explain._raw_trace(ds, row.name, "div_yield")
+    per_share = float(shown.split("合计 ")[1].split(" 元")[0])
+    close = float(row["last_close"])
+    assert abs(per_share / close * 100 - float(row["div_yield"])) < 0.01

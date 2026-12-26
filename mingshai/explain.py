@@ -87,7 +87,7 @@ def _raw_trace(ds: Dataset, code: str, metric: str) -> str:
         "roe_ann": f"{L}加权 ROE 原值 {g('roe_raw')}%（半年、未年化）× 2",
         "roe_delta": f"{L} ROE {g('roe_raw')}% − {Y} ROE {g('roe_ly')}%",
         "gm_delta": f"{L}毛利率 {g('gross_margin')}% − {Y}毛利率 {g('gm_ly')}%",
-        "div_yield": f"近 365 天每股现金分红合计 {g('div_sum_12m')} 元（按现在的股本折算）÷ 收盘价 {g('last_close')} 元",
+        "div_yield": f"近 365 天每股现金分红合计 {'—' if pd.isna(r.get('div_sum_12m')) else format(float(r.get('div_sum_12m')), '.4f')} 元（按现在的股本折算）÷ 收盘价 {g('last_close')} 元",
     }
     return traces.get(metric, "")
 
