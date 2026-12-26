@@ -35,6 +35,7 @@ _COMMA = re.compile(r"\s*,\s*")
 _NOUN = r"\s*的?\s*(?>公司|企业|个股|股票?|(?<!股)票|标的|那[种些类]|这[种些类])*"
 _DROPS_HERE = re.compile(rf"(?:{lx._NEG_VERB})[^,;。!?]*$")                        # 同一小句里前面说过“剔除、不要”
 _NEXT_ITEM = re.compile(_NOUN + r"\s*[,;]\s*(?:以及|还有|包括|和|与|及|跟)*\s*")
+_CLOSED_LIST = re.compile(r"\s*的?\s*(?:等等?|这些|这类|这种|那些|那类|之类的?)\s*[,;]\s*")   # “不要银行股这类，煤炭股”：清单已经收住，后面那项是接着剔除还是要保留，要问
 _GARBLED = re.compile(r"[\s,;的]*[以及还有和与跟再加并股了除][以及还有和与跟再加并股了除\s,;的]*")      # “剔除银行，还还有保险”：连接词打乱了
 _AFTER_STOP = re.compile(_NOUN + r"\s*。\s*(?:以及|还有|包括|和|与|及|跟)?\s*")
 _CLAUSE_STOP = re.compile(r"[,;。!?()\[\]]|$")
@@ -328,12 +329,13 @@ class _Parser:
         runs = self._over_a_stop(runs)
         chain: list[_Run] = []                               # 用逗号一项一项列出来的
         for r in runs:
-            if chain and (r.before or not _NEXT_ITEM.fullmatch(self.u, chain[-1].end, r.a)):
+            closed = chain and not r.before and _CLOSED_LIST.fullmatch(self.u, chain[-1].end, r.a)
+            if chain and (r.before or closed or not _NEXT_ITEM.fullmatch(self.u, chain[-1].end, r.a)):
                 gap = _GARBLED.fullmatch(self.u, chain[-1].end, r.a)
-                unclear = gap and not r.before and not r.after and self._dropped(chain)
+                unclear = (closed or gap) and not r.before and not r.after and self._dropped(chain)
                 self._settle(chain)
                 chain = []
-                if unclear:                                  # 剔除银行，还还有保险；剔除银行，有保险
+                if unclear:                                  # 剔除银行，还还有保险；不要银行股这类，煤炭股
                     self.add(r.start, r.end, "unsupported", reason=KEEP_OR_DROP.format(self.t[r.a:r.b]))
                     continue
             chain.append(r)

@@ -112,6 +112,11 @@ def test_plain_negation_still_excludes_after_whether_questions():
     assert understand("不是银行股")[0] == understand("不要银行股")[0]
 
 
+@pytest.mark.parametrize("q", ["不要银行股这类，煤炭股", "不要银行股这些，煤炭股"])
+def test_a_closed_exclusion_list_does_not_swallow_the_next_industry(q):
+    assert understand(q)[0] is None, q
+
+
 @pytest.mark.parametrize("bare,cond", [("近一年上涨", ("ret_250d", ">", "0.0", "absolute")), ("近一年没涨", ("ret_250d", "<=", "0.0", "absolute")), ("近一个月下跌", ("ret_20d", "<", "0.0", "absolute")),
                                        ("营收增长", ("rev_yoy", ">", "0.0", "absolute")), ("净利润下降", ("np_yoy", "<", "0.0", "absolute")), ("营收下滑", ("rev_yoy", "<", "0.0", "absolute"))])
 @pytest.mark.parametrize("sep", ["、", "，", "，并且", " "])
