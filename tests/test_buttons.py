@@ -21,7 +21,7 @@ spec = importlib.util.spec_from_file_location("check_intent", ROOT / "eval" / "c
 check_intent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_intent)
 JUDGE = check_intent.Judge()
-CASES = [c for f in [ROOT / "eval" / "intent_cases.json", *sorted((ROOT / "eval" / "blind").glob("set*.json"))]
+CASES = [c for f in [ROOT / "eval" / "intent_cases.json", ROOT / "eval" / "natural_cases.json", *sorted((ROOT / "eval" / "blind").glob("set*.json"))]
          for c in json.loads(f.read_text(encoding="utf-8"))["cases"]]
 
 

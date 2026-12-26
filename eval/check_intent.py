@@ -34,7 +34,7 @@ RUN_KEYS = {"conditions", "concepts", "universe", "industries", "excluded_indust
 
 
 def default_files() -> list[Path]:
-    return [ROOT / "eval/intent_cases.json", *sorted((ROOT / "eval/blind").glob("*.json"))]
+    return [ROOT / "eval/intent_cases.json", ROOT / "eval/natural_cases.json", *sorted((ROOT / "eval/blind").glob("*.json"))]
 
 
 def load_cases(path: Path) -> list[dict]:
