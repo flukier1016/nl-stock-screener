@@ -7,7 +7,7 @@
 .venv/bin/python eval/run_eval.py          # 早期 33 句开发集（规则）；加 --llm 会真实调用大模型并计费
 ```
 
-当前结果（2026-12-25）：单元测试 947 条通过，意图验收 39/39，手算名单 5/5，整句意图开发用例 802/802，33 句开发集规则 33/33（这一轮之前是 26/33）。盲测成绩见 [`eval/README.md`](../eval/README.md)。CI 在推送和 PR 时跑前三项，加未使用导入检查和前端语法检查。
+当前结果（2026-12-26）：单元测试 1341 条通过，意图验收 39/39，手算名单 5/5，整句意图开发用例 1478/1478，日常说法 497/520（其余 23 句标了 known_gap），33 句开发集规则 33/33（这一轮之前是 26/33）。盲测成绩见 [`eval/README.md`](../eval/README.md)。CI 在推送和 PR 时跑前三项，加未使用导入检查和前端语法检查。
 
 ## 整句意图和解释链路
 
@@ -18,6 +18,8 @@
 | 认不出来的字不会悄悄丢掉 | 随机文本不报错；原文里每个数字和否定词都有着落；夹进没意义的字必定暂停 | `test_every_digit_and_negator_is_accounted_for` `test_unrecognised_words_always_stop_the_run` `test_random_text_never_crashes_and_segments_quote_the_query` |
 | 期间、单位、约数不替换成相近的 | 日历月、别的窗口、两三倍、两位数一律暂停；自然月只换算到目录里有的窗口 | `test_other_periods_and_ways_of_counting_are_not_replaced` `test_rough_numbers_are_never_read_as_exact` `test_calendar_months_convert_only_to_the_window_we_have` |
 | 每个词都认得，合起来是不是这个意思 | 条件句、许可、两拨股票、只剔除其中一部分、提问，换几十种说法都要拦下来问 | `tests/test_scope.py` |
+| 要求旁边的字 | 剩下的字必须能由已知不改变意思的说法拼出来，拼不出来就停下来问；换着说、读法不能变 | `tests/test_wording.py` |
+| 从一句话到一份名单 | 按标注条件另算一份名单，和接口返回的入选名单逐句核对 | `tests/test_sentence_to_list.py` |
 | 网格造句 | 指标 × 比较词 × 数字写法，要求 × 连接词 × 要求，答案由造句规则直接给出；放行就必须一字不差 | `tests/test_reading_grid.py` |
 | 一键改字和去掉 | 把所有标注过的句子都点一遍按钮：该拦下的不会因此放行，该执行的不会变成别的意思；贴着要求的字、说清楚了但做不到的要求不给按钮；不会把反义词当成错字；提示里举的例句真的能跑 | `tests/test_buttons.py` `test_removal_is_not_offered_when_it_would_change_the_request` `test_the_opposite_is_never_offered_as_a_correction` |
 | 大模型只能补，不能改 | 打桩让模型改方向、漏行业、凭空加条件、整句引用，都退回规则结果 | `tests/test_model_check.py` |
