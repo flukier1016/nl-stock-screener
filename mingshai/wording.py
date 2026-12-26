@@ -316,8 +316,10 @@ def _across(u: str, cs: list[Clause]) -> Iterator[tuple[int, int, str]]:
     """要把几个小句连起来看的：先说现状再提要求、一拨一拨地要。"""
     if len([t for c in cs for t in c.toks if t.letter in NEEDS]) > 1:
         for x, y, gap in _pairs(cs):
-            if _BOTH.fullmatch(gap) and _names(u, x) and _names(u, y):
-                yield y.a, y.b, EITHER                                             # 红利股和成长股
+            named = _names(u, x) and _names(u, y)
+            mixed = bool({"V", "W"} & {x.letter, y.letter}) and re.search(r"和|跟|与|及|以及", gap) and (_names(u, x) != _names(u, y))
+            if _BOTH.fullmatch(gap) and x.letter in NEEDS and y.letter in NEEDS and (named or mixed):
+                yield y.a, y.b, EITHER                                             # 红利股和成长股；高股息和成长股
     for x, y, gap in _pairs(cs):
         if x.letter == "X" and y.letter in "IJ" and gap.strip() not in ("", "的") and not _WANTED.search(gap):
             yield y.a, y.b, LISTED                                                 # 不要银行股这类，煤炭股
@@ -332,6 +334,9 @@ def _across(u: str, cs: list[Clause]) -> Iterator[tuple[int, int, str]]:
     counted = [c for c in cs if set(c.shape) - set(DROPS) and _SO_MANY.search(c.lead + "|" + c.tail)]
     if len(counted) > 1:
         yield counted[1].toks[0].a, counted[1].toks[-1].b, EITHER                  # 一只低估值的，一只高股息的
+    for c in cs:
+        if c.toks and c.toks[0].letter in "IJ" and re.match(r"\s*按", c.lead) and any(t.letter in "IJ" for t in c.toks[1:]):
+            yield c.toks[0].a, c.toks[-1].b, UNSURE                              # 按银行股找煤炭股：银行是参照，不是也要看
     for n, c in enumerate(cs):
         if c.toks and c.toks[0].letter in "IJU" and re.match(r"\s*(?:其次|次选|再次|第二)", c.lead) and any(t.letter in "IJU" for x in cs[:n] for t in x.toks):
             yield c.words[0][0], c.toks[0].b, RANKED                               # 首先银行股，其次煤炭股
