@@ -1,20 +1,40 @@
 # 测试说明
 
+```bash
+.venv/bin/python -m pytest               # 全部自动化测试（不联网：扶摇用 MockTransport，大模型用打桩）
+.venv/bin/python eval/check_acceptance.py  # 39 条意图验收和 5 组手算名单
+.venv/bin/python eval/check_intent.py      # 整句意图评测：开发用例加盲测集
+.venv/bin/python eval/run_eval.py          # 早期 33 句开发集（规则）；加 --llm 会真实调用大模型并计费
+```
+
+当前结果（2026-12-26）：单元测试 1348 条通过，意图验收 39/39，手算名单 5/5，整句意图开发用例 1484/1484，日常说法 497/520（其余 23 句标了 known_gap），33 句开发集规则 33/33（这一轮之前是 26/33）。盲测成绩见 [`eval/README.md`](../eval/README.md)。CI 在推送和 PR 时跑前三项，加未使用导入检查和前端语法检查。
+
+## 整句意图和解释链路
+
+| 测什么 | 怎么测 | 自动化测试 |
+|---|---|---|
+| 换个说法，执行内容不变 | 任意拼接、调换顺序、加客套话、逐字打空格，结果和逐条执行的合并一致 | `test_joining_clauses_keeps_every_condition` `test_order_of_clauses_does_not_matter` `test_polite_wrapping_changes_nothing` `test_spaces_between_single_characters_change_nothing` |
+| 加了否定，绝不反着执行 | 概念、行业、数值各配十几种否定说法；剔除清单里的条件不会变成要求 | `test_negated_concept_never_runs_as_the_concept` `test_negated_industry_is_always_excluded` `test_negated_numbers_are_blocked` `test_what_sits_in_an_exclusion_list_never_becomes_a_requirement` |
+| 认不出来的字不会悄悄丢掉 | 随机文本不报错；原文里每个数字和否定词都有着落；夹进没意义的字必定暂停 | `test_every_digit_and_negator_is_accounted_for` `test_unrecognised_words_always_stop_the_run` `test_random_text_never_crashes_and_segments_quote_the_query` |
+| 期间、单位、约数不替换成相近的 | 日历月、别的窗口、两三倍、两位数一律暂停；自然月只换算到目录里有的窗口 | `test_other_periods_and_ways_of_counting_are_not_replaced` `test_rough_numbers_are_never_read_as_exact` `test_calendar_months_convert_only_to_the_window_we_have` |
+| 每个词都认得，合起来是不是这个意思 | 条件句、许可、两拨股票、只剔除其中一部分、提问，换几十种说法都要拦下来问 | `tests/test_scope.py` |
+| 要求旁边的字 | 剩下的字必须能由已知不改变意思的说法拼出来，拼不出来就停下来问；换着说、读法不能变 | `tests/test_wording.py` |
+| 从一句话到一份名单 | 按标注条件另算一份名单，和接口返回的入选名单逐句核对 | `tests/test_sentence_to_list.py` |
+| 网格造句 | 指标 × 比较词 × 数字写法，要求 × 连接词 × 要求，答案由造句规则直接给出；放行就必须一字不差 | `tests/test_reading_grid.py` |
+| 一键改字和去掉 | 把所有标注过的句子都点一遍按钮：该拦下的不会因此放行，该执行的不会变成别的意思；贴着要求的字、说清楚了但做不到的要求不给按钮；不会把反义词当成错字；提示里举的例句真的能跑 | `tests/test_buttons.py` `test_removal_is_not_offered_when_it_would_change_the_request` `test_the_opposite_is_never_offered_as_a_correction` |
+| 大模型只能补，不能改 | 打桩让模型改方向、漏行业、凭空加条件、整句引用，都退回规则结果 | `tests/test_model_check.py` |
+| 引擎判定 | 和一份独立重写的对照算法逐股一致；恰好等于门槛时按比较符判，不受浮点误差影响 | `test_engine_agrees_with_an_independent_reimplementation` `test_threshold_itself_follows_the_written_operator` `test_float_noise_does_not_decide_the_boundary` |
+| 每只股票都讲得清 | 入选、差一点、被排除、缺失都有和分组一致的理由；区间条件说明差在哪一头、差多少 | `test_every_stock_has_a_reason_that_matches_its_category` `test_range_failure_says_which_side_and_by_how_much` |
+| 阈值曲线和入选只数一致 | 每个指标、每种基准、每个比较符都查一遍 | `test_every_curve_passes_through_the_current_result` |
+| 数据构建 | 送转后的每股分红折算、晚披露的财报隔几天重问、只取回一部分时不发布、日期按北京时间 | `tests/test_data_refresh.py` |
+
 ## 0.2版新增验收
 
 - `tests/test_reliability.py`：行业排除、OR/期间/分红稳定性拦截、严格比较符、模型未保留字面条件时降级、鉴权健康状态、事实编号绑定及全部执行入口校验。
 - `tests/test_snapshot_publication.py`：重启后选择经过验证的前驱、坏快照上传不覆盖当前文件、上市日期修复不改写市场时点、管理接口鉴权。
 - `eval/check_acceptance.py`：意图验收和手算名单；用例来源、评分边界与独立验证计划见`eval/README.md`。
-- CI在推送与PR时执行测试、离线验收、未使用导入检查和前端语法检查。
 
-下文的旧版测试数量、旧版模型评分及20261015快照结果保留为历史记录。真实线上模型调用仍需有效凭据；合成测试、Mock接口和已知回归用例不能替代用户研究或模型盲测。
-
-```bash
-.venv/bin/python -m pytest            # 全部自动化测试（不联网：扶摇用 MockTransport，大模型用 monkeypatch）
-.venv/bin/python eval/run_eval.py     # 意图解析评测（规则）；加 --llm 同时评测大模型
-```
-
-当前结果：**75 passed**；意图解析评测：规则 25/33，Claude 32/33（详见 `eval/results/`）。
+下文的20261015快照结果保留为历史记录。真实线上模型调用仍需有效凭据；合成测试、Mock接口和已知回归用例不能替代用户研究或模型盲测。
 
 ## 1. 主链路
 
@@ -27,7 +47,7 @@
 | 漏斗、去掉条件的影响、阈值曲线三者一致 | 漏斗末项 = 入选数；“去掉第 i 条多出 N 只”与真正去掉后重跑的结果一致；曲线在当前阈值处 = 入选数 | `test_funnel_and_removal_impact_are_consistent` `test_sweep_matches_engine_at_current_threshold` |
 | 查一只不在股票池里的股票 | 说明它为什么没进股票池（不是成分股 / 行业不符 / ST / 次新） | `test_evidence_out_of_universe_explains_why` |
 | 写明数字的条件 | “低于”→`<`，“不超过”→`<=`，“大于”→`>`，“不低于”→`>=`，区间、“以上 / 以下” | `test_rules_explicit_numbers_and_ops` |
-| 同义词冲突 | “分红稳定”归高股息，不被“稳定”抢走；同一概念出现两次只保留一次 | `test_rules_longest_synonym_wins` |
+| 同义词冲突 | “分红稳定”要看多年记录，暂停执行，既不当高股息也不被“稳定”抢走；同一概念出现两次只保留一次 | `test_rules_longest_synonym_wins` |
 
 ## 2. 数据缺失与接口失败
 

@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import math
+import re
 
+from . import industries as ind
 from .dsl import Condition, Segment, Strategy
 from .intent import inspect_intent
 from .registry import BASES, CONCEPTS_BY_ID, METRICS_BY_ID, OPS, UNIVERSES_BY_ID
@@ -82,14 +84,16 @@ def check_segment(seg: Segment, industries: dict[str, str]) -> tuple[Segment | N
             return None, f"没有股票池 {seg.universe_id!r}"
         return seg, None
     if k in ("industry", "exclude_industry"):
-        name = (seg.industry or "").strip()
-        code = resolve_industry(name, industries)
-        if code is None:
-            return seg.model_copy(update={
-                "kind": "unsupported",
-                "reason": f"没有找到名为“{name}”的同花顺行业，请用支持的行业名称改写后重新解析",
-            }), None
-        return seg.model_copy(update={"industry_code": code}), None
+        names: list[str] = []
+        for word in filter(None, (w.strip() for w in re.split(r"[、,，]", seg.industry or ""))):
+            hits, why = ind.resolve(word, industries)
+            if not hits:
+                return seg.model_copy(update={"kind": "unsupported", "reason": why}), None
+            names += [n for n in hits if n not in names]
+        if not names:
+            return seg.model_copy(update={"kind": "unsupported", "reason": "没有写行业名称"}), None
+        return seg.model_copy(update={"industry": "、".join(names),
+                                      "industry_codes": [industries[n] for n in names]}), None
     if k == "exclude":
         if seg.metric not in EXCLUDE_FLAGS:
             return None, f"不认识的剔除项 {seg.metric!r}"
@@ -101,20 +105,6 @@ def check_segment(seg: Segment, industries: dict[str, str]) -> tuple[Segment | N
     return None, f"未知片段类型 {k!r}"
 
 
-def resolve_industry(name: str, industries: dict[str, str]) -> str | None:
-    """行业名 → thscode。先精确，再"行业名包含用户说的词"，有多个时取名字最短的。"""
-    if not name:
-        return None
-    if name in industries:
-        return industries[name]
-    hits = [n for n in industries if name in n]
-    if not hits:
-        hits = [n for n in industries if n in name and len(n) >= 2]
-    if not hits:
-        return None
-    return industries[min(hits, key=len)]
-
-
 def check_condition(c: Condition) -> str | None:
     return check_value(c.metric, c.op, c.value, c.basis)
 
@@ -122,7 +112,9 @@ def check_condition(c: Condition) -> str | None:
 def check_strategy(s: Strategy, known_industries: set[str] | None = None) -> list[dict]:
     """返回 [{severity, condition_id, message}]；severity=error 时不允许运行。"""
     issues: list[dict] = []
-    intent_issues = list(s.intent_issues) + inspect_intent(s.query)
+    # “没有任何条件”可以靠手动加条件、加行业解决，其他意图问题要改原句
+    chosen = s.conditions or s.universe.industries or s.universe.excluded_industries or s.universe.base != "all_a"
+    intent_issues = [i for i in s.intent_issues if i.code != "no_condition" or not chosen] + inspect_intent(s.query)
     for issue in {i.code + i.text: i for i in intent_issues}.values():
         issues.append({"severity": "error", "condition_id": None, "code": issue.code,
                        "message": issue.message, "source_text": issue.text})

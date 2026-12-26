@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +29,7 @@ import pandas as pd
 
 from ..registry import FIN_REPORTS, INCOME_LIMIT, REPORT_LAST_YEAR, REPORT_LATEST, REPORTS, UNIVERSES
 from ..store import DATA_DIR, SNAPSHOT_PATH
-from .features import adjusted_returns, event_sanity, price_features
+from .features import adjusted_returns, event_sanity, needs_risk_flag, price_features
 from .fixture import derive
 from .fuyao import FuyaoClient, FuyaoError, load_api_key
 from .quality import preserve_current, require_quality, resolve_listing_dates
@@ -42,6 +43,8 @@ TZ = "Asia/Shanghai"
 # 实测：代码表里个别北交所代码在财务接口返回 1002 Unknown thscode；未发布的报告期返回 5003。
 MISSING = {1002, 3001, 3002, 3004, 5003}
 FATAL = {2001, 2003}                 # Key 无效 / 无权限：立即终止
+RETRY_AFTER_DAYS = 3                 # “没有数据”隔几天再问一次：晚披露的中报要能补上
+KEEP_DUMPS = 3                       # 行情下载文件每天约 180 MB，只留最近几天的
 MAX_ERROR_RATE = 0.02                # 其他错误超过 2% 视为系统性故障，终止且不替换旧快照
 
 FIN_FIELDS = {
@@ -53,6 +56,17 @@ INCOME_FIELDS = ("operating_income", "operating_costs", "net_profit", "parent_ho
 
 def _now() -> str:
     return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+
+
+def _today() -> pd.Timestamp:
+    """北京时间的今天。服务器多半跑在 UTC，直接用本地日期会差一天。"""
+    return pd.Timestamp.now(tz=TZ)
+
+
+def _recent(fetched_at: str | None) -> bool:
+    """这次“没有数据”的答复是不是还新鲜，新鲜就先不重问。"""
+    at = pd.to_datetime(fetched_at, utc=True, errors="coerce")
+    return pd.notna(at) and pd.Timestamp.now(tz="UTC") - at < pd.Timedelta(days=RETRY_AFTER_DAYS)
 
 
 def _ms_to_date(ms) -> pd.Series:
@@ -201,7 +215,7 @@ async def _build(cli: FuyaoClient, work, st: State, limit: int | None, refresh: 
     f = tickers.set_index("thscode")[["ticker", "name", "list_date"]].copy()
     f["listing_request_id"] = tickers_request_id
     f["exchange"] = f.index.str[-2:]
-    f["is_st"] = f["name"].fillna("").str.upper().str.contains("ST")
+    f["is_st"] = needs_risk_flag(f["name"])
     f = f.join(industry, how="left")
     for uid, members_set in idx_members.items():
         f[f"in_{uid}"] = f.index.isin(members_set)
@@ -227,7 +241,7 @@ async def _build(cli: FuyaoClient, work, st: State, limit: int | None, refresh: 
     for col in ("in_hs300", "in_zz500", "in_zz1000", "is_st"):
         f[col] = f[col].fillna(False).astype(bool)
 
-    snapshot_id = datetime.now().strftime("%Y%m%d-%H%M")
+    snapshot_id = _today().strftime("%Y%m%d-%H%M")
     val_as_of = max([t for t in val_ts if t] or [0])
     meta = {
         "snapshot_id": snapshot_id, "mode": "live", "built_at": _now(),
@@ -326,8 +340,11 @@ async def _fin_indicators(cli: FuyaoClient, work, st: State, codes: list[str], r
                     value DOUBLE, request_id VARCHAR, fetched_at VARCHAR)""")
     work.execute("""CREATE TABLE IF NOT EXISTS raw_fin_status (thscode VARCHAR, report VARCHAR, code INTEGER,
                     message VARCHAR, request_id VARCHAR, fetched_at VARCHAR)""")
-    # 全量和日更都是"只补缺"：已取过的（股票, 报告期）不重复请求；新服务器没有工作库时等同全量。
-    done = set(map(tuple, work.execute("SELECT DISTINCT thscode, report FROM raw_fin_status").fetchall()))
+    # 全量和日更都是"只补缺"：取到过的（股票, 报告期）不重复请求；新服务器没有工作库时等同全量。
+    # 答复是“没有数据”、或者答复成功但里面没有数字的，都不算取到：公司晚披露时，隔几天重问才补得上
+    have = set(work.execute("SELECT DISTINCT thscode, report FROM raw_fin WHERE value IS NOT NULL").fetchall())
+    done = {(c, r) for c, r, at in work.execute("SELECT thscode, report, MAX(fetched_at) FROM raw_fin_status GROUP BY ALL").fetchall()
+            if (c, r) in have or _recent(at)}
     todo = [(c, r) for c in codes for r in FIN_REPORTS if (c, r) not in done]
     total = len(codes) * len(FIN_REPORTS)
     st.step("财务指标" + ("（日更补缺）" if refresh else ""), done=total - len(todo), total=total)
@@ -376,7 +393,7 @@ async def _fin_indicators(cli: FuyaoClient, work, st: State, codes: list[str], r
     out["current_ratio"] = col(L, "current_ratio")
     out["cash_content"] = col(L, "net_profit_cash_content")
     out["ocf_to_rev"] = col(L, "operating_cash_flow_net_divide_income")
-    rid = raw[raw["report"] == L].groupby("thscode")["request_id"].first()
+    rid = raw[raw["report"] == L].groupby("thscode")["request_id"].last()
     out["fin_request_id"] = rid
     return out
 
@@ -388,7 +405,12 @@ async def _income(cli: FuyaoClient, work, st: State, codes: list[str]) -> pd.Dat
                     net_profit DOUBLE, parent_holder_net_profit DOUBLE, request_id VARCHAR, fetched_at VARCHAR)""")
     work.execute("""CREATE TABLE IF NOT EXISTS raw_income_status (thscode VARCHAR, code INTEGER, message VARCHAR,
                     request_id VARCHAR, fetched_at VARCHAR)""")
-    done = {r[0] for r in work.execute("SELECT DISTINCT thscode FROM raw_income_status").fetchall()}
+    # 接口正常返回、但里面还没有最新一期，也不算取到
+    year, quarter = REPORT_LATEST.split("-")
+    have = {r[0] for r in work.execute("SELECT DISTINCT thscode FROM raw_income WHERE fiscal_year = ? AND fiscal_period = ?",
+                                       [int(year), f"Q{quarter}"]).fetchall()}
+    done = {c for c, at in work.execute("SELECT thscode, MAX(fetched_at) FROM raw_income_status GROUP BY thscode").fetchall()
+            if c in have or _recent(at)}
     todo = [c for c in codes if c not in done]
     st.step("利润表", done=len(codes) - len(todo), total=len(codes))
     budget = _ErrorBudget("利润表")
@@ -430,7 +452,7 @@ async def _income(cli: FuyaoClient, work, st: State, codes: list[str]) -> pd.Dat
     out["np_h1_26"], out["np_h1_25"], out["np_h1_24"] = g(npf, "2026Q2"), g(npf, "2025Q2"), g(npf, "2024Q2")
     rd = g(rpt, "2026Q2")
     out["rpt_h1_26"] = pd.to_datetime(rd, unit="ms", utc=True).dt.tz_convert(TZ).dt.strftime("%Y-%m-%d")
-    out["inc_request_id"] = raw.groupby("thscode")["request_id"].first()
+    out["inc_request_id"] = raw.groupby("thscode")["request_id"].last()
     return out
 
 
@@ -446,16 +468,26 @@ def _missing_summary(work) -> dict:
     out = {}
     for table, label in (("raw_fin_status", "财务指标"), ("raw_income_status", "利润表")):
         try:
-            rows = work.execute(f"SELECT code, COUNT(*) FROM {table} WHERE code <> 0 GROUP BY code").fetchall()
+            key = "thscode, report" if table == "raw_fin_status" else "thscode"
+            rows = work.execute(f"""SELECT code, COUNT(*) FROM (SELECT * FROM {table} QUALIFY ROW_NUMBER() OVER
+                                    (PARTITION BY {key} ORDER BY fetched_at DESC, rowid DESC) = 1) WHERE code <> 0 GROUP BY code""").fetchall()
             out[label] = {str(c): n for c, n in rows}
         except duckdb.CatalogException:
             out[label] = {}
     return out
 
 
+def _drop_old_dumps(kind: str, keep: int = KEEP_DUMPS) -> list[str]:
+    """只删这个函数自己下载的“类型-日期.parquet”，按日期留最近几份；其他文件不碰。"""
+    old = sorted(p for p in DUMPS.glob(f"{kind}-*.parquet") if re.fullmatch(re.escape(kind) + r"-\d{8}\.parquet", p.name))[:-keep]
+    for p in old:
+        p.unlink(missing_ok=True)
+    return [p.name for p in old]
+
+
 async def _prices(cli: FuyaoClient, work) -> tuple[pd.DataFrame, pd.DataFrame, str | None]:
     DUMPS.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d")
+    stamp = _today().strftime("%Y%m%d")
     files = {}
     for kind in ("daily-k", "daily-k-10d", "adjustment-factors"):
         dest = DUMPS / f"{kind}-{stamp}.parquet"
@@ -466,6 +498,7 @@ async def _prices(cli: FuyaoClient, work) -> tuple[pd.DataFrame, pd.DataFrame, s
                 raise RuntimeError(f"{kind} 下载链接接口没有返回 URL：{json.dumps(env)[:300]}")
             await cli.download(url, dest)
         files[kind] = dest
+        _drop_old_dumps(kind)
     con = duckdb.connect()
     cutoff_ms = int((pd.Timestamp.now(tz=TZ) - pd.Timedelta(days=430)).timestamp() * 1000)
     q = """SELECT thscode, date_ms, close_price, turnover FROM read_parquet(?) WHERE date_ms >= ?"""
@@ -480,7 +513,7 @@ async def _prices(cli: FuyaoClient, work) -> tuple[pd.DataFrame, pd.DataFrame, s
     try:
         cal = await cli.calendar()
         dates = [it["date"] for it in cal["data"]["item"]]
-        today = datetime.now().strftime("%Y%m%d")
+        today = _today().strftime("%Y%m%d")
         past = [d for d in dates if d <= today]
         if past:
             cal_last = f"{past[-1][:4]}-{past[-1][4:6]}-{past[-1][6:]}"

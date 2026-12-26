@@ -73,6 +73,7 @@ def build_fixture(n: int = 800, seed: int = 20261015) -> tuple[pd.DataFrame, dic
     # 约 5% 的随机缺失，模拟接口没有返回的字段
     for col in ("pe_ttm", "rev_h1_26", "np_h1_26", "vol_60d", "div_yield", "roe_raw"):
         df.loc[df.sample(frac=0.05, random_state=len(col)).index, col] = np.nan
+    df["div_sum_12m"] = df["div_yield"] / 100 * df["last_close"]        # 由股息率反推每股分红，证据卡里的算式才对得上
     derive(df)
     meta = {
         "snapshot_id": "demo-20261014", "mode": "demo", "built_at": "2026-10-15T00:00:00+08:00",

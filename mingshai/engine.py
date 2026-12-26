@@ -25,6 +25,7 @@ from .store import Dataset
 _CMP = {"<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt}
 POSITIVE_ONLY = {"pe_ttm", "pb_mrq", "ps_ttm", "pcf_ttm"}   # 估值类的中位数只统计正值
 SWEEP_POINTS = 21
+DIGITS = 6      # 页面最多显示 6 位小数，比较也按 6 位：8.79 − 7.79 在浮点里比 1 小一点点，不能因此判成“不到 1”
 
 
 @dataclass
@@ -73,8 +74,9 @@ def universe_partition(ds: Dataset, s: Strategy) -> tuple[pd.Index, list[dict], 
         mask &= ~f["industry_code"].isin(s.universe.excluded_industries)
         steps.append({"step": "剔除指定行业", "count": int(mask.sum())})
     if s.universe.exclude_st:
+        unknown("is_st", "ST 状态缺失，无法判断是否需要剔除")
         mask &= ~f["is_st"].fillna(False).astype(bool)
-        steps.append({"step": "剔除 ST / *ST", "count": int(mask.sum())})
+        steps.append({"step": "剔除 ST、*ST 和退市整理期", "count": int(mask.sum())})
     if s.universe.min_listed_days > 0:
         unknown("listed_days", "上市日期缺失，无法判断上市年限")
         mask &= (f["listed_days"] >= s.universe.min_listed_days) | f["listed_days"].isna()
@@ -84,6 +86,45 @@ def universe_partition(ds: Dataset, s: Strategy) -> tuple[pd.Index, list[dict], 
         mask &= f["exchange"] != "BJ"
         steps.append({"step": "剔除北交所", "count": int(mask.sum())})
     return f.index[mask], steps, {c: why for c, why in reasons.items() if mask.at[c]}
+
+
+def delisting(name) -> bool:
+    """风险标记有两种：带 ST 的，和已经进入退市整理期的（“某某退”）。两种说法不能混。"""
+    return "退" in str(name or "") and "ST" not in str(name).upper()
+
+
+def universe_checks(ds: Dataset, s: Strategy, code: str) -> list[tuple[str, str]]:
+    """逐项说明一只股票的股票池资格：[(pass / fail / missing, 说明)]。和 universe_partition 用同一组规则。"""
+    r, u, spec = ds.frame.loc[code], UNIVERSES_BY_ID[s.universe.base], s.universe
+    out: list[tuple[str, str]] = []
+    if u.index_thscode:
+        member = r.get(f"in_{u.id}")
+        ok = not pd.isna(member) and bool(member)
+        out.append(("pass", f"是{u.label}成分股") if ok else ("fail", f"不是{u.label}成分股"))
+    ind, name = r.get("industry_code"), r.get("industry_name")
+    if spec.industries or spec.excluded_industries:
+        if pd.isna(ind):
+            out.append(("missing", "所属行业缺失，无法判断是否符合行业要求"))
+        else:
+            if spec.industries:
+                ok = ind in spec.industries
+                out.append(("pass", f"所属行业「{name}」在所选行业内") if ok else ("fail", f"所属行业是「{name}」，不在所选行业内"))
+            if spec.excluded_industries:
+                ok = ind not in spec.excluded_industries
+                out.append(("pass", f"所属行业「{name}」不在剔除之列") if ok else ("fail", f"所属行业「{name}」已被你剔除"))
+    if spec.exclude_st:
+        st = r.get("is_st")
+        out.append(("missing", "ST 状态缺失，无法判断是否需要剔除") if pd.isna(st)
+                   else ("fail", "已进入退市整理期，默认剔除" if delisting(r.get("name")) else "带 ST 标记，默认剔除") if bool(st)
+                   else ("pass", "不带 ST 标记"))
+    if spec.min_listed_days > 0:
+        days = r.get("listed_days")
+        out.append(("missing", "上市日期缺失，无法判断上市年限") if pd.isna(days)
+                   else ("pass", f"上市 {int(days)} 天，满 {spec.min_listed_days} 天") if days >= spec.min_listed_days
+                   else ("fail", f"上市 {int(days)} 天，不满 {spec.min_listed_days} 天"))
+    if spec.exclude_bj:
+        out.append(("fail", "北交所股票，已按设置剔除") if r.get("exchange") == "BJ" else ("pass", "不是北交所股票"))
+    return out
 
 
 def _peer_pool(ds: Dataset, metric: str) -> pd.Series:
@@ -111,28 +152,30 @@ def _relative_basis(ds: Dataset, c: Condition, idx: pd.Index) -> tuple[pd.Series
     return m, n
 
 
+def _meets(op: str, v: pd.Series, thr, hi=None) -> pd.Series:
+    """判定和敏感度曲线共用这一处：两边的数都要先取整到 DIGITS 位，否则曲线和入选只数对不上。"""
+    return (v >= thr) & (v <= hi) if op == "between" else _CMP[op](v, thr)
+
+
 def evaluate(ds: Dataset, c: Condition, idx: pd.Index) -> CondEval:
-    v = ds.frame.loc[idx, c.metric].astype(float)
+    v = ds.frame.loc[idx, c.metric].astype(float).round(DIGITS)
     hi = None
     basis_value = pd.Series(np.nan, index=idx)
     peers = pd.Series(np.nan, index=idx)
     reason = pd.Series("", index=idx, dtype=object)
     if c.basis == "absolute":
         if c.op == "between":
-            thr = pd.Series(float(c.value[0]), index=idx)
-            hi = pd.Series(float(c.value[1]), index=idx)
+            thr = pd.Series(round(float(c.value[0]), DIGITS), index=idx)
+            hi = pd.Series(round(float(c.value[1]), DIGITS), index=idx)
         else:
-            thr = pd.Series(float(c.value), index=idx)
+            thr = pd.Series(round(float(c.value), DIGITS), index=idx)
     else:
         basis_value, peers = _relative_basis(ds, c, idx)
-        thr = basis_value * float(c.value)
+        thr = (basis_value * float(c.value)).round(DIGITS)
     missing = v.isna() | thr.isna()
     reason[v.isna()] = "该指标数据缺失"
     reason[v.notna() & thr.isna()] = f"可比公司不足 {MIN_PEERS} 家，无法计算中位数"
-    if c.op == "between":
-        ok = (v >= thr) & (v <= hi)
-    else:
-        ok = _CMP[c.op](v, thr)
+    ok = _meets(c.op, v, thr, hi)
     status = pd.Series(np.where(missing, "missing", np.where(ok, "pass", "fail")), index=idx)
     gap = _gap(c, v, thr, hi, ds)
     gap[status != "fail"] = np.nan
@@ -221,7 +264,7 @@ def run(ds: Dataset, s: Strategy) -> dict:
             "universe_missing": universe_missing.get(code, []),
             "fails": [cid for cid, *_, st_, _g in cols if st_[k] == "fail"],
             "missing": [cid for cid, *_, st_, _g in cols if st_[k] == "missing"],
-            "worst_gap": _f(wg[k]),
+            "worst_gap": _f(wg[k]), "halted": ds.halted_since(code),
         })
     counts = {k: int((category == k).sum()) for k in ("passed", "near_miss", "excluded", "missing")}
     fail_dist = {e.cond.id: int((e.status == "fail").sum()) for e in evals}
@@ -240,12 +283,8 @@ def _sweep(ds: Dataset, e: CondEval, others: pd.Series) -> dict | None:
     c = e.cond
     v = e.value
     if c.basis != "absolute":
-        grid = np.round(np.linspace(0.5, 1.5, 11), 2)
-        pts = []
-        for g in grid:
-            thr = e.basis_value * g
-            ok = _CMP.get(c.op, operator.le)(v, thr) & v.notna() & thr.notna()
-            pts.append({"x": float(g), "count": int((others & ok).sum())})
+        grid = np.unique(np.r_[np.round(np.linspace(0.5, 1.5, 11), 2), float(c.value)])
+        pts = [{"x": float(g), "count": int((others & _meets(c.op, v, (e.basis_value * g).round(DIGITS))).sum())} for g in grid]
         return {"kind": "multiplier", "current": float(c.value), "points": pts,
                 "x_label": "相对中位数的倍数"}
     valid = v.dropna()
@@ -253,14 +292,11 @@ def _sweep(ds: Dataset, e: CondEval, others: pd.Series) -> dict | None:
         return None
     lo_q, hi_q = valid.quantile(0.03), valid.quantile(0.97)
     cur = float(c.value[1] if c.op == "between" else c.value)
-    grid = np.unique(np.round(np.r_[np.linspace(lo_q, hi_q, SWEEP_POINTS), cur], 4))
+    grid = np.unique(np.r_[np.round(np.linspace(lo_q, hi_q, SWEEP_POINTS), 4), round(cur, DIGITS)])
     pts = []
     for g in grid:
-        if c.op == "between":
-            ok = (v >= float(c.value[0])) & (v <= g)
-        else:
-            ok = _CMP[c.op](v, g)
-        pts.append({"x": float(g), "count": int((others & ok.fillna(False)).sum())})
+        ok = _meets(c.op, v, e.threshold, g) if c.op == "between" else _meets(c.op, v, g)
+        pts.append({"x": float(g), "count": int((others & ok).sum())})
     m = METRICS_BY_ID[c.metric]
     return {"kind": "absolute", "current": cur, "points": pts,
             "x_label": f"{m.name}{'上限' if c.op == 'between' else ''}（{m.unit}）"}
@@ -275,4 +311,4 @@ def _f(x) -> float | None:
         x = float(x)
     except (TypeError, ValueError):
         return None
-    return None if np.isnan(x) else round(x, 4)
+    return None if np.isnan(x) else round(x, DIGITS)  # 页面靠这几位小数区分“14.99996”和“15”

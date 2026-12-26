@@ -13,6 +13,7 @@ import json
 import os
 import threading
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 import duckdb
@@ -39,6 +40,19 @@ class Dataset:
     @property
     def mode(self) -> str:
         return self.meta.get("mode", "live")
+
+    @cached_property
+    def last_trading_day(self) -> str:
+        """快照里最新的一个交易日。个股的行情日期比它早，多半是停牌。"""
+        days = self.frame["price_date"].dropna().astype(str) if "price_date" in self.frame else []
+        return max(days, default="")
+
+    def halted_since(self, code: str) -> str | None:
+        """行情停在哪一天：比全市场最新交易日早才返回，否则为 None。没有行情返回空字符串。"""
+        day = self.frame.at[code, "price_date"] if "price_date" in self.frame else None
+        if day is None or pd.isna(day):
+            return ""
+        return str(day) if str(day) < self.last_trading_day else None
 
     def coverage(self, index: pd.Index | None = None) -> dict[str, float]:
         f = self.frame if index is None else self.frame.loc[index]

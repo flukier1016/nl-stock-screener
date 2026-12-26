@@ -51,6 +51,28 @@ def adjusted_returns(daily: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
+def dividends_per_current_share(events: pd.DataFrame, since: pd.Timestamp, until: pd.Timestamp) -> pd.Series:
+    """(since, until] 期间每股现金分红合计，折算到现在的股本。
+
+    分红按除权前的“旧股”派发。10 转 4 派 5 元之后，每 1 股旧股变成 1.4 股，摊到现在每股只有 0.357 元；
+    直接拿 0.5 元去除除权后的股价，股息率会高估四成。所以每笔分红都要除以当天及之后全部送转、配股的连乘。
+    配股虽然要花钱认购，也一样折算：这样算出来的股息率等于“近一年分红总额 ÷ 现在的总市值”。
+    """
+    ev = events[(events["ex_date"] > since) & (events["ex_date"] <= until)].copy()
+    num = ["dividend_per_share", "per_share_bonus", "allotment_ratio"]
+    for col in num:
+        ev[col] = pd.to_numeric(ev[col], errors="coerce").fillna(0.0) if col in ev else 0.0
+    ev = ev.groupby(["thscode", "ex_date"], as_index=False)[num].sum().sort_values(["thscode", "ex_date"])
+    growth = 1 + ev["per_share_bonus"] + ev["allotment_ratio"]
+    later = growth[::-1].groupby(ev["thscode"][::-1]).cumprod()[::-1]
+    return (ev["dividend_per_share"] / later).groupby(ev["thscode"]).sum()
+
+
+def needs_risk_flag(names: pd.Series) -> pd.Series:
+    """简称带 ST、*ST，或者已经进入退市整理期（“某某退”“退市某某”）。"""
+    return names.fillna("").str.upper().str.contains(r"ST|退", regex=True)
+
+
 def price_features(d: pd.DataFrame, events: pd.DataFrame | None, as_of: pd.Timestamp) -> pd.DataFrame:
     """d 为 adjusted_returns 的输出。返回每只股票一行：vol_60d、mdd_120d、ret_*、amt_20d、div_yield、
     last_close、price_date、n_obs。"""
@@ -78,8 +100,9 @@ def price_features(d: pd.DataFrame, events: pd.DataFrame | None, as_of: pd.Times
     f = pd.DataFrame(out).set_index("thscode")
     f["div_sum_12m"] = 0.0
     if events is not None and len(events):
-        ev = events[(events["ex_date"] > as_of - pd.Timedelta(days=365)) & (events["ex_date"] <= as_of)]
-        s = ev.groupby("thscode")["dividend_per_share"].sum()
+        # 停牌以后才除权的，最后的收盘价还是除权前的，分红和送转都不能先算进去
+        traded = pd.to_datetime(events["thscode"].map(f["price_date"]))
+        s = dividends_per_current_share(events[events["ex_date"] <= traded], as_of - pd.Timedelta(days=365), as_of)
         f.loc[f.index.intersection(s.index), "div_sum_12m"] = s
     f["div_yield"] = np.where(f["last_close"] > 0, f["div_sum_12m"] / f["last_close"] * 100, np.nan)
     return f

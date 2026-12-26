@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 
 from .compile import describe
 from .dsl import Strategy
+from .engine import universe_checks
 from .store import DATA_DIR
 
 DB_PATH = DATA_DIR / "app.sqlite"
@@ -126,6 +127,18 @@ def _run(r: sqlite3.Row) -> dict:
     return d
 
 
+def _exit_reason(ds, strategy: Strategy, row: dict | None, conds: dict, code: str) -> str:
+    """一只股票为什么从名单里移出：不满足哪条、缺哪项数据、还是不再属于股票池。"""
+    text = lambda i: describe(conds[i].metric, conds[i].op, conds[i].value, conds[i].basis)  # noqa: E731
+    if row is not None:
+        why = [f"不再满足“{text(i)}”" for i in row["fails"]] or [f"“{text(i)}”缺数据，无法判定" for i in row["missing"]]
+        return "；".join([*why, *row.get("universe_missing", [])]) or "原因未知，请打开个股证据核对"
+    if code not in ds.frame.index:
+        return "已不在当前行情名单里，可能已经退市或换了代码"
+    out = [t for state, t in universe_checks(ds, strategy, code) if state == "fail"]
+    return "不再属于股票池：" + "；".join(out)
+
+
 def run_monitor(mid: str, ds, engine_run, trigger: str = "manual") -> dict:
     """engine_run(ds, strategy) -> result；由 app 注入，避免循环依赖。"""
     with _con() as con:
@@ -151,15 +164,8 @@ def run_monitor(mid: str, ds, engine_run, trigger: str = "manual") -> dict:
         rows = {r["thscode"]: r for r in res["rows"]}
         conds = {c.id: c for c in strategy.conditions}
         entered = [{"thscode": c, "name": rows[c]["name"]} for c in sorted(new - old) if c in rows]
-        exited = []
-        for c in sorted(old - new):
-            r = rows.get(c)
-            if r is None:
-                exited.append({"thscode": c, "name": c, "why": "已不在股票池（可能被调出指数、被 ST 或停牌缺数据）"})
-            else:
-                why = [f"不再满足“{describe(conds[i].metric, conds[i].op, conds[i].value, conds[i].basis)}”"
-                       for i in r["fails"]] or ["相关数据缺失，无法判定"]
-                exited.append({"thscode": c, "name": r["name"], "why": "；".join(why)})
+        exited = [{"thscode": c, "name": str(ds.frame.at[c, "name"]) if c in ds.frame.index else c,
+                   "why": _exit_reason(ds, strategy, rows.get(c), conds, c)} for c in sorted(old - new)]
         note = f"快照 {ds.snapshot_id}：新进入 {len(entered)} 只，移出 {len(exited)} 只。"
         rec = {"passed": res["passed"], "entered": entered, "exited": exited, "counts": res["counts"],
                "run_id": res["run_id"]}

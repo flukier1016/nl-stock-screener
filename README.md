@@ -20,11 +20,11 @@ Suo Yi Ran (所以然) helps users explore Chinese A-share stocks using a natura
 ## How it works
 
 1. **Describe an idea.** Natural language is mapped to supported concepts and metrics. An optional language model can draft criteria; rule-based parsing is used when the model is unavailable.
-2. **Clarify and edit.** Review ambiguous terms, assumptions, thresholds and benchmarks. Unsupported or unresolved intent stops execution instead of being silently discarded.
+2. **Clarify and edit.** Review ambiguous terms, assumptions, thresholds and benchmarks. Unsupported or unresolved intent stops execution instead of being silently discarded: the words that were not understood are quoted back, and a one-character slip or a side remark can be fixed or removed with one click.
 3. **Screen deterministically.** The engine applies the conditions to a qualified snapshot. Missing data is reported separately, not treated as a pass.
 4. **Inspect evidence.** Review the funnel, near misses, excluded stocks, condition sensitivity and evidence cards with fields, periods, timestamps and request IDs where available.
 
-The model does not select stocks or calculate results. It may translate the request and select verified fact identifiers for explanations; displayed values and units are supplied by the program. The same strategy and snapshot produce the same run identifier.
+The model does not select stocks or calculate results. It may translate the request, with every item checked against the rule-based parse, and select verified fact identifiers for explanations; displayed values and units are supplied by the program. The same strategy and snapshot produce the same run identifier.
 
 <table><tr><td width="50%"><img src="docs/images/v0.2.1/conditions.jpg" alt="Editable conditions"></td><td width="50%"><img src="docs/images/v0.2.1/evidence.jpg" alt="Evidence card"></td></tr></table>
 
@@ -36,7 +36,20 @@ The model does not select stocks or calculate results. It may translate the requ
 - Failed data builds or quality checks do not replace a previously qualified snapshot; fallback and data timestamps are shown.
 - OR, nested logic, unsupported periods and some historical conditions are not executed. Unresolved intent must be corrected before screening.
 - Historical valuation snapshots are unavailable in the current data pipeline, so the project does not offer historical backtests for valuation criteria. Large/mid/small-cap groups use CSI 300/500/1000 membership as proxies rather than market capitalization.
-- The original 33-query development evaluation is not evidence of real-world accuracy; the current acceptance tests are not a blind user study. See [evaluation notes](eval/README.md).
+- A cap such as “P/E below 15” also matches loss-making companies, because their P/E is negative. The app counts them and offers a one-click “above 0” condition. Suspended stocks are labeled, not removed.
+
+## How well it reads a sentence
+
+Each test query has one acceptable outcome: run with exactly the conditions the user stated, or stop for the right reason. A query that runs with the wrong meaning is the worst result and is counted separately.
+
+| Blind set, first scoring | Queries | Correct in 0.2.1 | Correct now | Ran with the wrong meaning |
+|---|---:|---:|---:|---|
+| 1 | 130 | 45 (34.6%) | 98 (75.4%) | 3 before, 0 now |
+| 2 | 100 | 28 (28.0%) | 76 (76.0%) | 4 before, 0 now |
+| 3 | 129 | 39 (30.2%) | 102 (79.1%) | 5 before, 0 now |
+| 4 | 126 | 79 (62.7%) | 100 (79.4%) | 0 before, 0 now |
+
+These figures are for the rule-based parser, frozen before each set was written. The queries were written and labeled by separate LLM sessions that had not seen the parser, not by real users, so read them as a check on the parser rather than a measure of user satisfaction. Set 4 was written in the voices of more than 70 made-up users who do not know what the app supports, so 100 of its 126 queries should be stopped; of the 26 that should run, the parser ran 10 (3 in 0.2.1). The remaining misses are mostly queries that could have run but were stopped, often because of small talk in the sentence. Reviews that search for failures on purpose still find sentences that run with the wrong meaning; each one is fixed as a class and added to the regression set. See [evaluation notes](eval/README.md).
 
 ## Run locally
 
@@ -62,18 +75,19 @@ The `--limit 200` build is for integration checks; omit the limit for a full sna
 
 ## Data and methodology
 
-The live pipeline uses Fuyao APIs for A-share metadata, industry and index membership, valuation snapshots, financial statements, prices, corporate actions and the trading calendar. It records source fields, reporting periods and request IDs for provenance. Snapshot construction validates key coverage and writes new data atomically only after checks pass.
+The live pipeline uses Fuyao APIs for A-share metadata, industry and index membership, valuation snapshots, financial statements, prices, corporate actions and the trading calendar. It records source fields, reporting periods and request IDs for provenance. A new snapshot replaces the old one only if every source (valuations, latest prices, price history, turnover, financial indicators and income statements) covers at least 85% of stocks and at least 30% of stocks paid a cash dividend in the past year; otherwise the last qualified snapshot stays in use.
 
-Some definitions are deliberate proxies or approximations: growth rates are calculated from reported income-statement values, industry comparisons require sufficient valid peers, and dividend yield uses eligible cash dividends over the preceding 365 days divided by the latest close. Reporting-period and freshness limitations appear in the application. See the [Chinese data methodology](README.zh-CN.md#数据与口径) for the full definitions.
+Some definitions are deliberate proxies or approximations: growth rates are calculated from reported income-statement values, industry comparisons require sufficient valid peers, and dividend yield uses cash dividends over the preceding 365 days, restated to today's share count after bonus and rights issues, divided by the latest close. Values are compared at six decimals, so a stock exactly at a threshold is judged by the operator the user chose. Reporting-period and freshness limitations appear in the application. See the [Chinese data methodology](README.zh-CN.md#数据与口径) for the full definitions.
 
 ## Tests and documentation
 
 ```bash
 uv run pytest
 uv run python eval/check_acceptance.py
+uv run python eval/check_intent.py
 ```
 
-The suite covers the screening path, intent boundaries, data contracts, fallbacks and evidence binding; live model and provider tests require separate credentials. See [testing](docs/TESTING.md), [AI usage](docs/AI_USAGE.md), [evaluation](eval/README.md), [product decisions](docs/PRODUCT_DECISIONS.md) and [runbook](docs/RUNBOOK.md). These references are currently in Chinese.
+The suite covers the screening path, whole-sentence intent, data contracts, fallbacks and evidence binding; live model and provider tests require separate credentials. See [testing](docs/TESTING.md), [AI usage](docs/AI_USAGE.md), [evaluation](eval/README.md), [product decisions](docs/PRODUCT_DECISIONS.md) and [runbook](docs/RUNBOOK.md). These references are currently in Chinese.
 
 ## License and use
 

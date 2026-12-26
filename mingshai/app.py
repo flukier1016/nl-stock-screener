@@ -16,18 +16,19 @@ from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import conflicts, engine, explain, llm, monitors, parse_llm
 from .compile import compile_strategy, describe
-from .dsl import Segment, Strategy
+from .dsl import QUERY_MAX, Segment, Strategy
 from .guard import check_strategy
-from .registry import METRICS_BY_ID, REFUSE_HINT, catalog
+from .registry import CONCEPTS_BY_ID, METRICS_BY_ID, REFUSE_HINT, catalog
 from .store import Dataset, Store
 
 VERSION = (Path(__file__).parent / "VERSION").read_text().strip()
@@ -141,7 +142,8 @@ def run_cached(ds: Dataset, s: Strategy) -> dict:
     issues = check_strategy(s, set(ds.frame["industry_code"].dropna()))
     if any(i["severity"] == "error" for i in issues):
         raise HTTPException(422, detail={"issues": issues, "message": "意图或条件尚未确认，暂停执行"})
-    key = s.fingerprint(ds.snapshot_id) + ds.mode
+    # 结果行按条件编号取数，编号不同就不能共用缓存；run_id 仍只看条件和快照
+    key = s.fingerprint(ds.snapshot_id) + ds.mode + "|" + ",".join(c.id for c in s.conditions)
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key][1]
@@ -198,11 +200,11 @@ def industries(request: Request):
 
 # ── 解析与编译 ──────────────────────────────────────────────────────
 class ParseIn(BaseModel):
-    query: str = Field(min_length=1, max_length=300)
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=QUERY_MAX)]
 
 
 class CompileIn(BaseModel):
-    query: str
+    query: str = Field(max_length=QUERY_MAX)
     segments: list[Segment]
     choices: dict[int, str] = Field(default_factory=dict)
 
@@ -220,6 +222,9 @@ def api_parse(body: ParseIn, request: Request):
 
 @app.post("/api/compile")
 def api_compile(body: CompileIn):
+    bad = [s.concept_id for s in body.segments if s.kind == "concept" and s.concept_id not in CONCEPTS_BY_ID]
+    if bad:
+        raise HTTPException(422, detail={"message": f"口径字典里没有 {bad[0]!r}，请刷新页面后重新解析"})
     strategy, assumptions, notes = compile_strategy(body.query, body.segments, body.choices)
     return {"strategy": strategy.model_dump(), "assumptions": assumptions, "notes": notes}
 
@@ -254,7 +259,7 @@ def api_screen(body: StrategyIn, request: Request):
              "v": [r["conds"][c.id]["value"] for c in s.conditions],
              "s": [r["conds"][c.id]["status"][0] for c in s.conditions],
              "t": [r["conds"][c.id]["threshold"] for c in s.conditions],
-             "g": r["worst_gap"], "universe_missing": r.get("universe_missing", [])} for r in res["rows"]]
+             "g": r["worst_gap"], "h": r["halted"], "universe_missing": r.get("universe_missing", [])} for r in res["rows"]]
     return {
         "run_id": res["run_id"], "snapshot_id": res["snapshot_id"], "data_mode": res["data_mode"],
         "elapsed_ms": int((time.monotonic() - t0) * 1000), "conditions": conds,
@@ -296,51 +301,28 @@ def api_evidence(body: EvidenceIn, request: Request):
     ds = dataset(_mode(request))
     res = run_cached(ds, body.strategy)
     code = _resolve_code(ds, body.query.strip())
-    if code is None:
-        raise HTTPException(404, detail={"message": f"没有找到“{body.query}”，请输入 6 位代码或完整简称"})
-    if code not in set(res["_index"]):
+    if code not in res["_index"]:
         r = ds.frame.loc[code]
-        reasons = []
-        for step in _universe_reasons(ds, body.strategy, code):
-            reasons.append(step)
+        reasons = [text for state, text in engine.universe_checks(ds, body.strategy, code) if state == "fail"]
         return {"thscode": code, "name": r["name"], "category": "out_of_universe", "category_text": "不在股票池",
                 "verdict": "没有进入股票池：" + "；".join(reasons), "items": [], "facts": [], "inferences": [],
                 "uncertain": [], "snapshot_id": ds.snapshot_id, "data_mode": ds.mode}
     return explain.evidence(ds, res, body.strategy, code)
 
 
-def _resolve_code(ds: Dataset, q: str) -> str | None:
+def _resolve_code(ds: Dataset, q: str) -> str:
+    """代码、完整简称或简称的一部分 → 唯一一只股票；对不上或对上好几只时说清楚。"""
     f = ds.frame
     if q.upper() in f.index:
         return q.upper()
-    hit = f.index[f["ticker"].astype(str) == q]
-    if len(hit):
-        return hit[0]
-    hit = f.index[f["name"] == q]
-    if len(hit):
-        return hit[0]
-    hit = f.index[f["name"].astype(str).str.contains(q, regex=False)]
-    return hit[0] if len(hit) == 1 else None
-
-
-def _universe_reasons(ds: Dataset, s: Strategy, code: str) -> list[str]:
-    r = ds.frame.loc[code]
-    out = []
-    from .registry import UNIVERSES_BY_ID
-    u = UNIVERSES_BY_ID[s.universe.base]
-    if u.index_thscode and not bool(r.get(f"in_{u.id}")):
-        out.append(f"不是{u.label}成分股")
-    if s.universe.industries and r.get("industry_code") not in s.universe.industries:
-        out.append(f"所属行业是「{r.get('industry_name')}」，不在所选行业内")
-    if r.get("industry_code") in s.universe.excluded_industries:
-        out.append(f"所属行业「{r.get('industry_name')}」已被你剔除")
-    if s.universe.exclude_st and bool(r.get("is_st")):
-        out.append("带 ST 标记，默认剔除")
-    if s.universe.min_listed_days and (r.get("listed_days") or 0) < s.universe.min_listed_days:
-        out.append(f"上市 {int(r.get('listed_days') or 0)} 天，不满 {s.universe.min_listed_days} 天")
-    if s.universe.exclude_bj and r.get("exchange") == "BJ":
-        out.append("北交所股票，已按设置剔除")
-    return out or ["未知原因"]
+    names = f["name"].fillna("").astype(str)
+    for hit in (f.index[f["ticker"].astype(str) == q], f.index[names == q], f.index[names.str.contains(q, regex=False)]):
+        if len(hit) == 1:
+            return hit[0]
+        if len(hit):
+            some = "、".join(f"{names[c]}（{f.at[c, 'ticker']}）" for c in hit[:5])
+            raise HTTPException(404, detail={"message": f"“{q}”对应 {len(hit)} 只股票：{some}{' 等' if len(hit) > 5 else ''}，请输入 6 位代码"})
+    raise HTTPException(404, detail={"message": f"没有找到“{q}”，请输入 6 位代码或完整简称"})
 
 
 class CompareIn(BaseModel):
@@ -361,7 +343,7 @@ def api_compare(body: CompareIn, request: Request):
         if code not in ds.frame.index:
             continue
         r = ds.frame.loc[code]
-        out.append({"thscode": code, "name": r["name"], "industry": r.get("industry_name"),
+        out.append({"thscode": code, "name": r["name"], "industry": explain._s(r.get("industry_name")),
                     "category": rows.get(code, {}).get("category", "out_of_universe"),
                     "values": {m: explain._s(r.get(m)) and float(r.get(m)) for m in metric_ids}})
     pool = ds.frame.loc[res["_index"]]

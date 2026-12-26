@@ -3,6 +3,8 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// 四舍五入后看着和门槛一样、实际不等时多给几位小数，免得出现“15 ✓”却要求小于 15
+const fmtNear = (v, refs, d = 2) => { while (d < 6 && refs.some((t) => v !== t && fmtN(v, d) === fmtN(t, d))) d++; return fmtN(v, d); };
 const fmtN = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v) ? "—" : Number(v).toLocaleString("zh-CN", { minimumFractionDigits: 0, maximumFractionDigits: d }));
 const SKIP = "__skip__";
 const REPO = "https://github.com/flukier1016/nl-stock-screener";
@@ -58,7 +60,7 @@ const CAT_HELP = {
   excluded: "至少一个条件不满足，红色数字就是卡住它的那条。",
   missing: "缺数据，无法判定，所以不算通过。",
 };
-const SEV = { conflict: ["冲突", "alert"], applicability: ["口径不适用", "alert"], tension: ["张力", "info"], coverage: ["缺数据较多", "info"], error: ["错误", "alert"] };
+const SEV = { conflict: ["冲突", "alert"], applicability: ["口径不适用", "alert"], tension: ["张力", "info"], negative: ["包含负值", "alert"], coverage: ["缺数据较多", "info"], error: ["错误", "alert"] };
 
 const S = {
   client: (() => { try { let id = localStorage.getItem("ms_client"); if (!id) { id = crypto.randomUUID(); localStorage.setItem("ms_client", id); } return id; } catch { return "anon-" + Math.random().toString(36).slice(2); } })(),
@@ -175,14 +177,20 @@ function renderInput() {
     </div>`;
 }
 
+/* 载入已保存的策略没有解析过程：上一句的片段、默认假设和提示都要清掉，不能套在新策略上 */
+function forgetParse() {
+  Object.assign(S, { parsed: null, segments: [], choices: {}, assumptions: [], notes: [], check: null });
+  const el = $("#stepUnderstand"); el.innerHTML = ""; el.classList.add("hidden");
+}
+
 async function doParse(q) {
   q = (q ?? $("#q").value).trim();
   if (!q) { toast("先写一句选股想法"); return; }
-  S.query = q; const btn = $("#parseBtn"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 解析中`;
+  const btn = $("#parseBtn"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 解析中`;
   try {
     const r = await api("/api/parse", { query: q });
     if (r.llm) { S.meta.llm = r.llm; renderTop(); }
-    S.parsed = r.parse; S.segments = r.parse.segments; S.choices = {};
+    S.query = q; S.parsed = r.parse; S.segments = r.parse.segments; S.choices = {};       // 解析成功才换原句：片段的位置只对它那一句有效
     S.strategy = r.strategy; S.assumptions = r.assumptions; S.notes = r.notes; S.result = null; S.check = null; S.selected.clear();
     renderUnderstand(r); renderConditions(); $("#stepResults").classList.add("hidden");
     $("#stepUnderstand").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -195,7 +203,38 @@ function handleErr(e) {
   toast(e.message || "出错了");
 }
 
+/* 按后端标出的位置改字，或去掉一处或几处。位置按字符数，不能用下标直接切（表情符号占两个）；从后往前改，前面的位置才不会错开 */
+function rewrite(q, ...segs) {
+  const todo = segs.filter((s) => s.spot?.length).sort((a, b) => b.spot[0] - a.spot[0]);
+  if (!todo.length) return "";
+  const cs = Array.from(q);
+  todo.forEach((s) => cs.splice(s.spot[0], s.spot[1] - s.spot[0], ...(s.suggest ? Array.from(s.suggest) : [])));
+  if (todo.every((s) => s.suggest)) return cs.join("");
+  return cs.join("").replace(/([，。、；,;]\s*)(?:的?\s*[，。、；,;]\s*)+/g, "$1").replace(/^[\s，。、；,;]+|[\s，。、；,;]+$/g, "");
+}
+
+/* “没有任何条件”可以靠手动加条件、加行业解决，其余意图问题要改原句 */
+function intentIssues() {
+  const s = S.strategy, u = s?.universe || {};
+  const chosen = s?.conditions.length || u.industries?.length || u.excluded_industries?.length || (u.base && u.base !== "all_a");
+  return (s?.intent_issues || []).filter((i) => i.code !== "no_condition" || !chosen);
+}
+
+/* 卡片上已经逐条写了原因的，别处只说有几处，不再重复整段话；冲突、没有条件这类没有卡片的照样写全 */
+function onCards(list, kinds) {
+  const cards = S.segments.filter((s) => kinds.includes(s.kind));
+  const own = list.filter((i) => cards.some((s) => i.message.startsWith(`“${s.text}”：`)));
+  return { n: own.length ? cards.length : 0, rest: list.filter((i) => !own.includes(i)) };   // 同样的话出现两次是两张卡片
+}
+
 /* ── 第 2 步：确认理解 ──────────────────────────────────── */
+function intentBox() {
+  const { n, rest } = onCards(intentIssues(), ["unsupported"]);
+  const others = onCards(rest, ["refused"]).rest;                          // 拒绝的原因紧接着就有一条说明
+  return (n ? notice("error", "alert", "暂停执行", `有 ${n} 处没读懂或做不到，看下面标着“需要改写”的${n > 1 ? "几条" : "那条"}`) : "")
+    + others.map((i) => notice("error", "alert", "暂停执行", esc(i.message))).join("");
+}
+
 function renderUnderstand(r) {
   const p = S.parsed; const el = $("#stepUnderstand"); el.classList.remove("hidden");
   const modeBadge = p.mode === "llm" ? `<span class="badge ai">${icon("sparkles", "sm")}AI 解析 · ${esc(p.model || "")}${p.latency_ms ? " · " + (p.latency_ms / 1000).toFixed(1) + "s" : ""}</span>`
@@ -206,11 +245,12 @@ function renderUnderstand(r) {
   const pending = S.assumptions.filter((a) => a.startsWith("待确认"));
   el.innerHTML = `
     <div class="step-h"><span class="step-n">2</span><h2>确认理解</h2><span class="sub">每个词选一种口径，默认已选推荐</span><span class="right">${modeBadge}</span></div>
-    ${(S.strategy?.intent_issues || []).map((i) => notice("error", "alert", "暂停执行", esc(i.message))).join("")}
+    <div id="intentBox">${intentBox()}</div>
     ${paraphrase.map((a) => `<div class="paraphrase">${icon("message")}<div>${esc(a)}${pending.length ? `<div class="small muted" style="margin-top:4px">${pending.map(esc).join("　")}</div>` : ""}</div></div>`).join("")}
     ${refused.length ? notice("refused", "shield", "已拒绝", `${refused.map((s) => `“${esc(s.text)}”（${esc(s.reason)}）`).join("；")}。${esc(r?.refuse_hint || "")}`) : ""}
     ${r?.only_refused ? notice("unsup", "info", "", "没有能转成数据条件的部分。试试“股息率 3% 以上”“近 60 日涨幅”这类说法。") : ""}
     <div class="segs">${S.segments.map((s, i) => segCard(s, i)).join("") || `<div class="empty">没有识别出可执行的片段</div>`}</div>
+    ${dropAll()}
     ${blocked.length ? `<details class="fold"><summary>${icon("shield", "sm")}拦下 AI 的 ${blocked.length} 条越界输出</summary><ul class="assume">${blocked.map((b) => `<li><code>${esc(JSON.stringify(b.segment).slice(0, 160))}</code> → ${esc(b.reason)}</li>`).join("")}</ul></details>` : ""}
     ${p.rules_shadow ? `<details class="fold"><summary>对照：规则解析结果</summary><ul class="assume">${p.rules_shadow.map((s) => `<li>${esc(s.text)} → ${esc(segLabel(s))}</li>`).join("") || "<li>规则没有识别出片段</li>"}</ul></details>` : ""}
     <details class="fold" open><summary>默认假设</summary><ul class="assume">${S.assumptions.filter((a) => !a.startsWith("AI 复述") && !a.startsWith("待确认")).map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details>`;
@@ -227,11 +267,27 @@ function segLabel(s) {
   return "未识别：" + (s.reason || "");
 }
 
+/* 没认出来的字给一条出路：像是写错字就改字，看不懂的就去掉。做不到的要求没有位置，只能改原句 */
+function unreadFix(s, i) {
+  if (!rewrite(S.query, s)) return "";
+  const gone = Array.from(S.query).slice(...s.spot).join("");
+  return `<div class="seg-fix"><button class="btn tiny" data-act="rewrite" data-i="${i}">${s.suggest ? `改成“${esc(s.suggest)}”再解析` : `${icon("x", "sm")}去掉“${esc(gone)}”再解析`}</button>${s.suggest ? "" : `<span class="small muted">去掉的字不会执行</span>`}</div>`;
+}
+
+/* 夹着好几处家常话时，一次去掉；去掉哪几处逐一写出来 */
+const droppable = () => S.segments.filter((s) => s.unread && s.spot?.length && !s.suggest);
+function dropAll() {
+  const gone = droppable();
+  if (gone.length < 2 || !rewrite(S.query, ...gone)) return "";           // 去掉以后什么都不剩，就不给按钮
+  const names = gone.map((s) => `“${esc(Array.from(S.query).slice(...s.spot).join(""))}”`).join("");
+  return `<div class="seg-fix"><button class="btn tiny" data-act="rewrite-all">${icon("x", "sm")}这 ${gone.length} 处都去掉，再解析</button><span class="small muted">${names}不会执行</span></div>`;
+}
+
 function segCard(s, i) {
   const by = s.by === "llm" ? `<span class="badge ai">AI</span>` : `<span class="badge rule">规则</span>`;
   const skip = S.choices[i] === SKIP;
   if (s.kind === "refused") return "";
-  if (s.kind === "unsupported") return `<div class="seg"><div class="seg-head"><span class="quote">${esc(s.text)}</span><span class="arrow">${icon("arrow", "sm")}</span><span class="badge miss">需要改写</span>${by}</div><div class="small">${esc(s.reason)}</div></div>`;
+  if (s.kind === "unsupported") return `<div class="seg"><div class="seg-head"><span class="quote">${esc(s.text)}</span><span class="arrow">${icon("arrow", "sm")}</span><span class="badge miss">需要改写</span>${by}</div><div class="small">${esc(s.reason)}</div>${s.unread ? unreadFix(s, i) : ""}</div>`;
   const head = `<div class="seg-head"><span class="quote">${esc(s.text)}</span><span class="arrow">${icon("arrow", "sm")}</span><b>${esc(segLabel(s))}</b>${by}<span style="flex:1"></span><label class="small muted"><input type="checkbox" data-act="skip" data-i="${i}" ${skip ? "checked" : ""}> 不用</label></div>`;
   if (s.kind !== "concept") return `<div class="seg ${skip ? "skip" : ""}">${head}${s.reason ? `<div class="small muted">${esc(s.reason)}</div>` : ""}</div>`;
   const c = concept(s.concept_id); const chosen = S.choices[i] && S.choices[i] !== SKIP ? S.choices[i] : s.option_id;
@@ -256,6 +312,7 @@ async function recompile() {
 /* ── 第 3 步：检查条件 ──────────────────────────────────── */
 function renderConditions() {
   const el = $("#stepConditions"); el.classList.remove("hidden");
+  const box = $("#intentBox"); if (box) box.innerHTML = intentBox();       // 手动加了条件以后，第 2 步的提示也要跟着变
   const s = S.strategy; const cat = S.meta.catalog; const inds = S.meta.industries || [];
   const indName = (code) => (S.meta.industryCodes || {})[code] || code;
   const metricsByCat = {};
@@ -308,12 +365,11 @@ function renderConditions() {
 function checkHtml() {
   const c = S.check; const parts = [];
   (S.notes || []).forEach((n) => parts.push(notice(n.severity, "alert", "提示", esc(n.message))));
-  if (!c) {
-    (S.strategy?.intent_issues || []).forEach((i) => parts.push(notice("error", "alert", "暂不执行", esc(i.message))));
-    return parts.join("");
-  }
-  c.issues.filter((i) => !i.condition_id).forEach((i) => parts.push(notice("error", "alert", "", esc(i.message))));
-  c.conflicts.forEach((x) => { const [t, ic] = SEV[x.severity] || ["提示", "info"]; parts.push(notice(x.severity, ic, t, esc(x.message))); });
+  const { n, rest } = onCards(c ? c.issues.filter((i) => !i.condition_id) : intentIssues(), ["unsupported", "refused"]);
+  if (n) parts.push(notice("error", "alert", "暂不执行", `第 2 步还有 ${n} 处要处理`));
+  rest.forEach((i) => parts.push(notice("error", "alert", c ? "" : "暂不执行", esc(i.message))));
+  if (!c) return parts.join("");
+  c.conflicts.forEach((x, k) => { const [t, ic] = SEV[x.severity] || ["提示", "info"]; parts.push(notice(x.severity, ic, t, esc(x.message) + (x.fix ? ` <button class="btn tiny" data-act="fix" data-k="${k}">加上这一条</button>` : ""))); });
   return parts.join("");
 }
 
@@ -321,7 +377,7 @@ let checkTimer = null;
 let checkRevision = 0;
 function updateRunButton() {
   const btn = $("#screenBtn");
-  if (btn) btn.disabled = !S.check || (S.strategy?.intent_issues || []).length > 0 || S.check.issues.some((i) => i.severity === "error");
+  if (btn) btn.disabled = !S.check || intentIssues().length > 0 || S.check.issues.some((i) => i.severity === "error");
 }
 function runCheck() {
   clearTimeout(checkTimer);
@@ -455,10 +511,10 @@ function currentRows() {
   return rows;
 }
 
-function cellHtml(v, s, t) {
+function cellHtml(v, s, t, c) {
   if (s === "m") return `<span class="cell v-m"><span class="mk">?</span>缺失</span>`;
   const mk = s === "p" ? `<span class="mk">✓</span>` : `<span class="mk">✕</span>`;
-  return `<span class="cell v-${s}" title="阈值 ${fmtN(t)}">${fmtN(v)}${mk}</span>`;
+  return `<span class="cell v-${s}" title="阈值 ${fmtN(t)}">${fmtNear(v, c.basis === "absolute" ? [].concat(c.value) : [t])}${mk}</span>`;
 }
 
 function tableHtml() {
@@ -471,8 +527,8 @@ function tableHtml() {
     ${gapCol ? `<th data-act="sort" data-col="gap">最大差距${arrow("gap")}</th>` : ""}</tr>`;
   const body = rows.slice(0, S.showN).map((x) => `<tr data-act="row" data-code="${esc(x.c)}">
     <td class="l" data-act="noop"><input type="checkbox" data-act="pick" data-code="${esc(x.c)}" ${S.selected.has(x.c) ? "checked" : ""}></td>
-    <td class="l"><span class="nm">${esc(x.n)}</span><span class="code">${esc(x.c)}</span>${x.universe_missing?.length ? `<div class="small muted">股票池资格待核实</div>` : ""}</td><td class="l">${esc(x.i || "—")}</td>
-    ${x.v.map((v, i) => `<td class="num">${cellHtml(v, x.s[i], x.t[i])}</td>`).join("")}
+    <td class="l"><span class="nm">${esc(x.n)}</span><span class="code">${esc(x.c)}</span>${x.h ? `<div class="small muted" title="行情类指标都算到这一天">停在 ${esc(x.h)}，可能停牌</div>` : ""}${x.universe_missing?.length ? `<div class="small muted">股票池资格待核实</div>` : ""}</td><td class="l">${esc(x.i || "—")}</td>
+    ${x.v.map((v, i) => `<td class="num">${cellHtml(v, x.s[i], x.t[i], r.conditions[i])}</td>`).join("")}
     ${gapCol ? `<td class="num">${x.g == null ? "—" : Math.round(x.g * 100) + "%"}</td>` : ""}</tr>`).join("");
   return `<div class="rtable-wrap"><table class="rtable"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     ${rows.length > S.showN ? `<div class="more"><button class="btn" data-act="more">再显示 ${Math.min(150, rows.length - S.showN)} 只（共 ${rows.length}）</button></div>` : ""}`;
@@ -607,6 +663,8 @@ document.addEventListener("click", async (ev) => {
   else if (a === "example") { $("#q").value = t.dataset.q; doParse(t.dataset.q); }
   else if (a === "screen") doScreen();
   else if (a === "add") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), metric: "pe_ttm", op: "<=", value: 30, basis: "absolute", label: "我加的条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
+  else if (a === "fix") { S.strategy.conditions.push({ id: "u" + Date.now().toString(36), ...S.check.conflicts[Number(t.dataset.k)].fix, basis: "absolute", label: "补充条件", origin: "user", source_text: "" }); renderConditions(); runCheck(); markStale(); }
+  else if (a === "rewrite" || a === "rewrite-all") { const q = rewrite(S.query, ...(a === "rewrite" ? [S.segments[i]] : droppable())); $("#q").value = q; doParse(q); }
   else if (a === "del") { S.strategy.conditions.splice(i, 1); renderConditions(); runCheck(); markStale(); }
   else if (a === "u-ind-del") { S.strategy.universe.industries = S.strategy.universe.industries.filter((c) => c !== t.dataset.code); renderConditions(); runCheck(); markStale(); }
   else if (a === "u-exind-del") { S.strategy.universe.excluded_industries = (S.strategy.universe.excluded_industries || []).filter((c) => c !== t.dataset.code); renderConditions(); runCheck(); markStale(); }
@@ -627,7 +685,7 @@ document.addEventListener("click", async (ev) => {
     if (c.basis !== "absolute") c.value = v; else if (c.op === "between") c.value = [c.value[0], v]; else c.value = v;
     renderConditions(); toast(`阈值改为 ${v}，重新筛选中`); doScreen();
   }
-  else if (a === "load") { const s = (await api("/api/strategies")).find((x) => x.id === t.dataset.id); if (s) { S.strategy = s.strategy; S.query = s.query; renderInput(); renderConditions(); runCheck(); doScreen(); } }
+  else if (a === "load") { const s = (await api("/api/strategies")).find((x) => x.id === t.dataset.id); if (s) { forgetParse(); S.strategy = s.strategy; S.query = s.query; renderInput(); renderConditions(); runCheck(); doScreen(); } }
   else if (a === "sdel") { await api(`/api/strategies/${t.dataset.id}`, null, "DELETE"); renderSaved(); }
   else if (a === "mon-new") { await api("/api/monitors", { strategy_id: t.dataset.id }); toast("已转为监控"); renderSaved(); }
   else if (a === "mon-run") { try { const r = await api(`/api/monitors/${t.dataset.id}/run`, {}); toast(r.note, 4000); renderSaved(); } catch (e) { handleErr(e); } }
@@ -673,7 +731,7 @@ async function loadMeta() {
     S.meta = await api("/api/meta");
     S.meta.industryByName = {}; S.meta.industryCodes = {};
   } catch (e) { toast("服务连接失败"); return; }
-  renderTop(); renderInput(); renderSaved();
+  renderTop(); if (!$("#q")) renderInput(); renderSaved();          // 输入框只画一次：每 15 秒刷新状态时不能把正在打的字冲掉
   if (S.strategy) renderConditions();
   if (S.meta.data_ready) {
     try { const r = await api("/api/industries"); S.meta.industryByName = r.by_name; S.meta.industryCodes = r.by_code; } catch { /* 可选 */ }

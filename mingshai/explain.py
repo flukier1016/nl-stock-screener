@@ -15,7 +15,8 @@ import numpy as np
 import pandas as pd
 
 from .compile import OP_TEXT, describe
-from .dsl import Strategy
+from .dsl import Condition, Strategy
+from .engine import delisting, universe_checks
 from .registry import (
     CONCEPTS_BY_ID,
     METRICS_BY_ID,
@@ -40,6 +41,36 @@ def fmt(v, metric_id: str | None = None, unit: bool = True) -> str:
     return s + (m.unit if (m and unit) else "")
 
 
+def _enough_decimals(x: float, refs: list[float], base: int) -> int:
+    """四舍五入后和门槛看起来一样、实际不等时多给几位小数，免得出现“15.00，满足 < 15”。"""
+    d = base
+    while d < 6 and any(x != r and f"{x:.{d}f}" == f"{r:.{d}f}" for r in refs):
+        d += 1
+    return d
+
+
+def fmt_against(v: float, refs: list[float], metric_id: str) -> str:
+    m = METRICS_BY_ID[metric_id]
+    return f"{v:,.{_enough_decimals(float(v), refs, m.decimals)}f}{m.unit}"
+
+
+def _shortfall(c: Condition, v: float, lo: float, hi: float | None) -> str:
+    """没满足时差在哪、差多少。"""
+    m = METRICS_BY_ID[c.metric]
+    if c.op == "between":
+        side, bound = ("比下限低", lo) if v < lo else ("比上限高", hi)
+    elif v == lo:
+        return f"正好等于门槛，而条件要求{'小于' if c.op == '<' else '大于'}"
+    else:
+        side, bound = "差", lo
+    diff = abs(v - bound)
+    text = f"{side} {diff:,.{_enough_decimals(diff, [0.0], m.decimals)}f}{m.unit}"
+    if c.op != "between" and abs(bound) > 1e-9:
+        share = diff / abs(bound)
+        text += f"（相当于阈值的 {share:.0%}）" if share >= 0.005 else "（不到阈值的 1%）"
+    return text
+
+
 def _raw_trace(ds: Dataset, code: str, metric: str) -> str:
     """派生指标展开到原始字段。"""
     r = ds.frame.loc[code]
@@ -56,7 +87,7 @@ def _raw_trace(ds: Dataset, code: str, metric: str) -> str:
         "roe_ann": f"{L}加权 ROE 原值 {g('roe_raw')}%（半年、未年化）× 2",
         "roe_delta": f"{L} ROE {g('roe_raw')}% − {Y} ROE {g('roe_ly')}%",
         "gm_delta": f"{L}毛利率 {g('gross_margin')}% − {Y}毛利率 {g('gm_ly')}%",
-        "div_yield": f"近 365 天每股现金分红合计 {g('div_sum_12m')} 元 ÷ 收盘价 {g('last_close')} 元",
+        "div_yield": f"近 365 天每股现金分红合计 {'—' if pd.isna(r.get('div_sum_12m')) else format(float(r.get('div_sum_12m')), '.4f')} 元（按现在的股本折算）÷ 收盘价 {g('last_close')} 元",
     }
     return traces.get(metric, "")
 
@@ -83,19 +114,15 @@ def evidence(ds: Dataset, result: dict, s: Strategy, code: str) -> dict:
         else:
             base = e.basis_value.get(code)
             peers = e.peers.get(code)
-            scope = f"所属行业「{r.get('industry_name') or '未知'}」" if c.basis == "industry_median" else "全市场"
+            scope = f"所属行业「{_s(r.get('industry_name')) or '未知'}」" if c.basis == "industry_median" else "全市场"
             if base is None or pd.isna(base):
                 thr_text = f"{OP_TEXT[c.op]} {scope}中位数（可比公司 {int(peers or 0)} 家，不足 5 家无法计算）"
             else:
                 mult = "" if c.value == 1 else f" × {c.value:g} = {fmt(thr, c.metric)}"
                 thr_text = f"{OP_TEXT[c.op]} {scope}中位数 {fmt(base, c.metric)}{mult}（可比公司 {int(peers)} 家）"
-        gap_text = ""
-        if st == "fail":
-            diff = (v - thr) if c.op in ("<=", "<") else (thr - v) if c.op in (">=", ">") else None
-            if diff is not None:
-                gap_text = f"差 {fmt(abs(diff), c.metric)}"
-                if abs(thr) > 1e-9:
-                    gap_text += f"（相当于阈值的 {abs(diff) / abs(thr):.0%}）"
+        hi = None if e.hi is None else e.hi.get(code)
+        gap_text = _shortfall(c, v, thr, hi) if st == "fail" else ""
+        value_text = fmt(v, c.metric) if st == "missing" else fmt_against(v, [x for x in (thr, hi) if x is not None], c.metric)
         source = {"provider": m.source, "fields": m.fields, "period": m.period, "unit": m.unit}
         if m.category == "估值":
             source["as_of"] = meta.get("valuation", {}).get("as_of")
@@ -117,7 +144,7 @@ def evidence(ds: Dataset, result: dict, s: Strategy, code: str) -> dict:
         trace = _raw_trace(ds, code, c.metric)
         item = {
             "condition_id": c.id, "label": c.label or "条件", "condition": describe(c.metric, c.op, c.value, c.basis),
-            "metric": m.name, "value": None if pd.isna(v) else float(v), "value_text": fmt(v, c.metric),
+            "metric": m.name, "value": None if pd.isna(v) else float(v), "value_text": value_text,
             "threshold_text": thr_text, "status": st, "status_text": STATUS_TEXT[st], "gap_text": gap_text,
             "trace": trace, "source": source, "caveat": m.caveat,
             "missing_reason": e.missing_reason.get(code) or "",
@@ -134,12 +161,21 @@ def evidence(ds: Dataset, result: dict, s: Strategy, code: str) -> dict:
                               + (f"，{gap_text}" if gap_text else "") + "。")
         if m.caveat and st != "missing":
             uncertain.append(f"{m.name}：{m.caveat}")
-    if r.get("is_st"):
-        uncertain.append("该公司名称带 ST，存在退市风险警示。")
+    if not pd.isna(r.get("is_st")) and bool(r.get("is_st")):
+        uncertain.append("该公司简称带“退”，已进入退市整理期，期满后终止上市。" if delisting(r.get("name"))
+                         else "该公司名称带 ST，存在退市风险警示。")
+    halted = ds.halted_since(code)
+    if halted:
+        uncertain.append(f"最近一个有成交的交易日是 {halted}，早于全市场最新的 {ds.last_trading_day}，可能在停牌；涨跌幅、波动率、成交额都只算到那一天。")
+    elif halted == "":
+        uncertain.append("快照里没有这只股票的行情，行情类指标全部缺失。")
+    pool = [text for state, text in universe_checks(ds, s, code) if state == "pass"]
+    if pool:
+        facts.insert(0, "股票池资格：" + "；".join(pool))
     uncertain.append(f"财务数据统一取 {REPORT_LABELS[REPORT_LATEST]}；若该公司三季报已在快照之后披露，结论可能变化。")
-    verdict = _verdict(row, items)
+    verdict = _verdict(row, items, pool)
     return {
-        "thscode": code, "name": r["name"], "industry": r.get("industry_name"),
+        "thscode": code, "name": r["name"], "industry": _s(r.get("industry_name")),
         "industry_l1": _s(r.get("industry_l1")), "category": row["category"],
         "category_text": CATEGORY_TEXT[row["category"]], "verdict": verdict, "items": items,
         "facts": facts, "inferences": inferences, "uncertain": list(dict.fromkeys(uncertain)),
@@ -147,10 +183,12 @@ def evidence(ds: Dataset, result: dict, s: Strategy, code: str) -> dict:
     }
 
 
-def _verdict(row: dict, items: list[dict]) -> str:
+def _verdict(row: dict, items: list[dict], pool: list[str]) -> str:
     cat = row["category"]
     if row.get("universe_missing"):
         return "股票池资格无法判定：" + "；".join(row["universe_missing"]) + "。不会按入选处理。"
+    if cat == "passed" and not items:
+        return "在你选的股票池里" + (f"（{'；'.join(pool)}）" if pool else "") + "。你没有设置数值条件，所以没有进一步筛选。"
     if cat == "passed":
         return f"满足你设定的全部 {len(items)} 个条件。"
     fails = [i for i in items if i["status"] == "fail"]
