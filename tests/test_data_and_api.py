@@ -304,3 +304,7 @@ def test_adding_a_condition_by_hand_unlocks_a_sentence_without_conditions(client
     assert client.post("/api/check?data=demo", json={"strategy": strategy}).json()["issues"] == []
     r = client.post("/api/screen?data=demo", json={"strategy": strategy})
     assert r.status_code == 200 and any(c["severity"] == "negative" and c["fix"] for c in r.json()["conflicts"])
+    parsed = client.post("/api/parse?data=demo", json={"query": "市盈率低于15倍"}).json()["strategy"]
+    again = client.post("/api/screen?data=demo", json={"strategy": parsed})
+    assert again.status_code == 200 and parsed["conditions"][0]["id"] == "c1"
+    assert again.json()["rows"][0]["v"]

@@ -142,7 +142,8 @@ def run_cached(ds: Dataset, s: Strategy) -> dict:
     issues = check_strategy(s, set(ds.frame["industry_code"].dropna()))
     if any(i["severity"] == "error" for i in issues):
         raise HTTPException(422, detail={"issues": issues, "message": "意图或条件尚未确认，暂停执行"})
-    key = s.fingerprint(ds.snapshot_id) + ds.mode
+    # 结果行按条件编号取数，编号不同就不能共用缓存；run_id 仍只看条件和快照
+    key = s.fingerprint(ds.snapshot_id) + ds.mode + "|" + ",".join(c.id for c in s.conditions)
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key][1]
@@ -342,7 +343,7 @@ def api_compare(body: CompareIn, request: Request):
         if code not in ds.frame.index:
             continue
         r = ds.frame.loc[code]
-        out.append({"thscode": code, "name": r["name"], "industry": r.get("industry_name"),
+        out.append({"thscode": code, "name": r["name"], "industry": explain._s(r.get("industry_name")),
                     "category": rows.get(code, {}).get("category", "out_of_universe"),
                     "values": {m: explain._s(r.get(m)) and float(r.get(m)) for m in metric_ids}})
     pool = ds.frame.loc[res["_index"]]
